@@ -1086,8 +1086,10 @@ void Application::HandleStateChangedEvent() {
 
             if (listening_mode_ != kListeningModeRealtime) {
                 audio_service_.EnableVoiceProcessing(false);
-                // Only AFE wake word can be detected in speaking mode
-                audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+                // Do not listen for the wake word while speaking: background noise
+                // mistaken for the wake word would abort the reply. The middle
+                // button still interrupts.
+                audio_service_.EnableWakeWordDetection(false);
             }
             audio_service_.ResetDecoder();
             break;
@@ -1292,7 +1294,10 @@ void Application::SetListeningMode(ListeningMode mode) {
 }
 
 ListeningMode Application::GetDefaultListeningMode() const {
-    return aec_mode_ == kAecOff ? kListeningModeAutoStop : kListeningModeRealtime;
+    // Always use auto-stop mode so the microphone is muted while the AI speaks.
+    // Real-time barge-in is too sensitive to background noise; interrupt with the
+    // middle button instead.
+    return kListeningModeAutoStop;
 }
 
 void Application::Reboot() {

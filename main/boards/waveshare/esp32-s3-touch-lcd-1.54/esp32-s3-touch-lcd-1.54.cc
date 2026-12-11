@@ -26,6 +26,12 @@
 
 #include "iot_button.h"
 
+#undef M_PI
+#include "qmi8658.h"
+
+#include <cmath>
+#include <cstdio>
+
 #include "power_manager.h"
 #include "esp_ota_ops.h"
 
@@ -60,6 +66,8 @@ private:
     LcdDisplay* display_;
     PowerManager* power_manager_ = nullptr;
     PowerSaveTimer* power_save_timer_ = nullptr;
+    qmi8658_dev_t imu_dev_{};
+    bool imu_ready_ = false;
 
     void InitializePowerManager() {
         power_manager_ = new PowerManager(BATTERY_CHARGING_PIN, BATTERY_ADC_PIN, BATTERY_EN_PIN);
@@ -101,6 +109,20 @@ private:
             },
         };
         ESP_ERROR_CHECK(i2c_new_master_bus(&i2c_bus_cfg, &i2c_bus_));
+    }
+
+    void InitializeImu() {
+        ESP_LOGI(TAG, "Initializing QMI8658 IMU...");
+        esp_err_t imu_ret = qmi8658_init(&imu_dev_, i2c_bus_, QMI8658_ADDRESS_HIGH);
+        ESP_LOGI(TAG, "qmi8658_init ret=%d", (int)imu_ret);
+        if (imu_ret == ESP_OK) {
+            qmi8658_set_accel_unit_mps2(&imu_dev_, true);
+            qmi8658_set_gyro_unit_rads(&imu_dev_, true);
+            imu_ready_ = true;
+            ESP_LOGI(TAG, "QMI8658 IMU initialized");
+        } else {
+            ESP_LOGW(TAG, "QMI8658 IMU init failed");
+        }
     }
     
     void InitializeSpi() {
@@ -281,6 +303,28 @@ private:
                 EnterWifiConfigMode();
                 return true;
             });
+
+        mcp_server.AddTool("self.imu.get_orientation",
+            "读取设备当前姿态（IMU）。返回俯仰角 pitch、横滚角 roll（单位：度），以及三轴加速度(m/s^2)和三轴角速度(rad/s)。当用户询问设备是否倾斜、朝向、是否放平、晃动等状态时调用。",
+            PropertyList(),
+            [this](const PropertyList&) -> ReturnValue {
+                if (!imu_ready_) {
+                    return std::string("IMU not initialized");
+                }
+                qmi8658_data_t data;
+                if (qmi8658_read_sensor_data(&imu_dev_, &data) != ESP_OK) {
+                    return std::string("IMU read failed");
+                }
+                constexpr float kPi = 3.14159265358979323846f;
+                float ax = data.accelX, ay = data.accelY, az = data.accelZ;
+                float pitch = atan2f(-ax, sqrtf(ay * ay + az * az)) * 180.0f / kPi;
+                float roll = atan2f(ay, az) * 180.0f / kPi;
+                char buf[192];
+                snprintf(buf, sizeof(buf),
+                         "pitch=%.1f deg, roll=%.1f deg, accel=(%.2f, %.2f, %.2f) m/s^2, gyro=(%.2f, %.2f, %.2f) rad/s",
+                         pitch, roll, ax, ay, az, data.gyroX, data.gyroY, data.gyroZ);
+                return std::string(buf);
+            });
     }
 
 public:
@@ -291,6 +335,7 @@ public:
         InitializePowerManager();
         InitializePowerSaveTimer();
         InitializeI2c();
+        InitializeImu();
         InitializeSpi();
         InitializeLcdDisplay();
         InitializeTouch();
