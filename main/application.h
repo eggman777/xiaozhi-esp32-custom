@@ -38,6 +38,7 @@
 #define MAIN_EVENT_PLAYBACK_DRAINED     (1 << 13)
 #define MAIN_EVENT_STARTUP_HINT_TIMEOUT (1 << 14)
 #define MAIN_EVENT_PROTOCOL_PENDING (1 << 15)
+#define MAIN_EVENT_ENTER_STANDBY (1 << 16)
 
 enum AecMode {
     kAecOff,
@@ -110,6 +111,12 @@ public:
      */
     void StopListening();
 
+    /**
+     * Enter standby (event-based, thread-safe): stop speaking/listening and go
+     * idle without tearing down the protocol. Used when returning to the launcher.
+     */
+    void EnterStandby();
+
     void Reboot();
     void WakeWordInvoke(const std::string& wake_word);
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
@@ -166,6 +173,7 @@ private:
     void HandleToggleChatEvent();
     void HandleStartListeningEvent();
     void HandleStopListeningEvent();
+    void HandleEnterStandbyEvent();
     void HandleNetworkConnectedEvent();
     void HandleNetworkDisconnectedEvent();
     void HandleActivationDoneEvent();

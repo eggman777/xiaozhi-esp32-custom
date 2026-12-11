@@ -5,6 +5,7 @@
 #include "board.h"
 #include "cjson_utils.h"
 #include "display.h"
+#include "home_ui.h"
 #include "mcp_server.h"
 #include "mqtt_protocol.h"
 #include "settings.h"
@@ -107,6 +108,11 @@ void Application::Initialize() {
         }
     }
 
+    // Build the launcher only after assets (fonts) have been applied; creating
+    // and switching screens earlier triggers label layout with not-yet-ready fonts.
+    display->SetupHomeUI();
+    HomeUI::GetInstance().SetReturnHomeCallback([this]() { EnterStandby(); });
+
     // Add state change listeners
     state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
         xEventGroupSetBits(event_group_, MAIN_EVENT_STATE_CHANGED);
@@ -202,7 +208,7 @@ void Application::Run() {
         MAIN_EVENT_NETWORK_CONNECTED | MAIN_EVENT_NETWORK_DISCONNECTED | MAIN_EVENT_TOGGLE_CHAT |
         MAIN_EVENT_START_LISTENING | MAIN_EVENT_STOP_LISTENING | MAIN_EVENT_ACTIVATION_DONE |
         MAIN_EVENT_STATE_CHANGED | MAIN_EVENT_PLAYBACK_DRAINED | MAIN_EVENT_STARTUP_HINT_TIMEOUT |
-        MAIN_EVENT_PROTOCOL_PENDING;
+        MAIN_EVENT_PROTOCOL_PENDING | MAIN_EVENT_ENTER_STANDBY;
 
     while (true) {
         auto bits = xEventGroupWaitBits(event_group_, ALL_EVENTS, pdTRUE, pdFALSE, portMAX_DELAY);
@@ -255,6 +261,10 @@ void Application::Run() {
 
         if (bits & MAIN_EVENT_STOP_LISTENING) {
             HandleStopListeningEvent();
+        }
+
+        if (bits & MAIN_EVENT_ENTER_STANDBY) {
+            HandleEnterStandbyEvent();
         }
 
         if ((bits & MAIN_EVENT_PROTOCOL_PENDING) && protocol_) {
@@ -814,6 +824,27 @@ void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVEN
 void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_START_LISTENING); }
 
 void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
+
+void Application::EnterStandby() {
+    xEventGroupSetBits(event_group_, MAIN_EVENT_ENTER_STANDBY);
+}
+
+void Application::HandleEnterStandbyEvent() {
+    auto state = GetDeviceState();
+    if (state == kDeviceStateSpeaking) {
+        AbortSpeaking(kAbortReasonNone);
+    }
+    if (protocol_ && protocol_->IsAudioChannelOpened()) {
+        protocol_->CloseAudioChannel();
+    }
+    if (state == kDeviceStateNotifying) {
+        StopNotification();
+    }
+    if (state == kDeviceStateSpeaking || state == kDeviceStateListening ||
+        state == kDeviceStateConnecting || state == kDeviceStateNotifying) {
+        SetDeviceState(kDeviceStateIdle);
+    }
+}
 
 void Application::HandleToggleChatEvent() {
     auto state = GetDeviceState();

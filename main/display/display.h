@@ -60,6 +60,9 @@ public:
     virtual void ClearTextGlyphs() {}
     virtual void SetEmojiCollection(std::shared_ptr<EmojiCollection>) {}
     virtual void SetupUI() { setup_ui_called_ = true; }
+    // Called after assets/fonts are applied, so boards can build extra UI
+    // (launcher, apps) once the display fonts are stable.
+    virtual void SetupHomeUI() {}
     virtual bool IsMonochrome() const { return false; }
     virtual bool SupportsGuiOperations() const { return false; }
     virtual void SetHideSubtitle(bool hide) { (void)hide; }

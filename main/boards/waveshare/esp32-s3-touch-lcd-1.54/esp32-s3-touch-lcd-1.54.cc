@@ -28,6 +28,7 @@
 
 #undef M_PI
 #include "qmi8658.h"
+#include "home_ui.h"
 
 #include <cmath>
 #include <cstdio>
@@ -56,6 +57,15 @@ public:
 };
 
 
+
+class HomeDisplay : public SpiLcdDisplay {
+public:
+    using SpiLcdDisplay::SpiLcdDisplay;
+
+    void SetupHomeUI() override {
+        HomeUI::GetInstance().Init(this);
+    }
+};
 
 class CustomBoard : public WifiBoard {
 private:
@@ -212,7 +222,7 @@ private:
         esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
 
         
-        display_ = new SpiLcdDisplay(panel_io, panel,
+        display_ = new HomeDisplay(panel_io, panel,
                                     DISPLAY_WIDTH, DISPLAY_HEIGHT, DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY
                                     );
     }
