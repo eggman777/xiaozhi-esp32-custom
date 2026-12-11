@@ -112,6 +112,14 @@ void Application::Initialize() {
     // and switching screens earlier triggers label layout with not-yet-ready fonts.
     display->SetupHomeUI();
     HomeUI::GetInstance().SetReturnHomeCallback([this]() { EnterStandby(); });
+    // Play the local chime when a pomodoro phase finishes (no network needed).
+    HomeUI::GetInstance().SetChimeCallback([this]() {
+        audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
+    });
+    // Wake the screen if it was already dimmed when a pomodoro session starts.
+    HomeUI::GetInstance().SetWakeCallback([this]() {
+        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
+    });
 
     // Add state change listeners
     state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
@@ -1440,6 +1448,13 @@ void Application::WakeWordInvoke(const std::string& wake_word) {
 }
 
 bool Application::CanEnterSleepMode() {
+    // Keep the screen on and the device powered while a pomodoro countdown is
+    // running, otherwise the power-save timer would dim the display after 60s
+    // and power off after 300s, cutting a 25-minute session short.
+    if (HomeUI::GetInstance().IsPomodoroActive()) {
+        return false;
+    }
+
     if (GetDeviceState() != kDeviceStateIdle) {
         return false;
     }
