@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "audio/sound_direction.h"
+
 static const char* TAG = "EyeFace";
 
 namespace {
@@ -411,6 +413,18 @@ void EyeFace::SetTilt(float x, float y)
     tilt_y_.store(Clampf(y, -1.0f, 1.0f), std::memory_order_relaxed);
 }
 
+void EyeFace::LookAt(float dir, float strength)
+{
+    // Full travel is about 29px on the 240px panel: a clear turn that still keeps
+    // both eyes inside the face. Half that is still obvious, which is what a
+    // sound a metre away produces.
+    constexpr float kTravel = 0.85f;
+    look_x_.store(Clampf(dir, -1.0f, 1.0f) * Clampf(strength, 0.0f, 1.0f) * kTravel,
+                  std::memory_order_relaxed);
+    look_until_ = lv_tick_get() + 1500;
+    next_blink_ = lv_tick_get();
+}
+
 bool EyeFace::SetEmotion(const char* name)
 {
     struct Alias {
@@ -485,22 +499,40 @@ void EyeFace::UpdateGaze(float dt)
 {
     const uint32_t now = lv_tick_get();
     if (static_cast<int32_t>(now - next_glance_) >= 0) {
-        if (esp_random() % 100 < 55) {
-            glance_x_ = (static_cast<int32_t>(esp_random() % 1000) / 1000.0f - 0.5f) * 0.7f;
-            glance_y_ = (static_cast<int32_t>(esp_random() % 1000) / 1000.0f - 0.5f) * 0.4f;
+        if (esp_random() % 100 < 60) {
+            // Uniform magnitude, not a centred range: the old expression
+            // subtracted 0.5 from a 0..1 value, so the declared 0.7 amplitude was
+            // really +-0.35 (about 12px). This writes the amplitude out in full.
+            const float ux = static_cast<int32_t>(esp_random() % 1000) / 1000.0f;
+            const float uy = static_cast<int32_t>(esp_random() % 1000) / 1000.0f;
+            const float sx = (esp_random() & 1u) != 0 ? 1.0f : -1.0f;
+            const float sy = (esp_random() & 1u) != 0 ? 1.0f : -1.0f;
+            glance_x_ = sx * ux * 0.85f;
+            glance_y_ = sy * uy * 0.42f;
         } else {
             glance_x_ = 0;
             glance_y_ = 0;
         }
-        next_glance_ = now + 1500 + esp_random() % 2200;
+        next_glance_ = now + 1300 + esp_random() % 1900;
     }
 
-    const float gx = tilt_x_.load(std::memory_order_relaxed) + glance_x_;
-    const float gy = tilt_y_.load(std::memory_order_relaxed) + glance_y_;
+    // Three inputs, one channel: tilt from the IMU, the idle glance, and the
+    // sound-triggered turn. The turn expires on its own so it never latches.
+    const float look = (static_cast<int32_t>(now - look_until_) < 0)
+                           ? look_x_.load(std::memory_order_relaxed)
+                           : 0.0f;
+    // Tilt and glance share a channel and are summed, so a strong tilt could
+    // otherwise cancel a turn completely (the sum is clamped, and whichever term
+    // is larger wins). A sound turn therefore takes over the channel and only
+    // keeps a hint of the tilt, so it can never be swallowed.
+    const float wander_x = Clampf(tilt_x_.load(std::memory_order_relaxed) + glance_x_, -1.0f, 1.0f);
+    const float wander_y = Clampf(tilt_y_.load(std::memory_order_relaxed) + glance_y_, -1.0f, 1.0f);
+    const float gx = std::fabs(look) > 0.01f ? Clampf(look + 0.3f * wander_x, -1.0f, 1.0f) : wander_x;
+    const float gy = wander_y;
     // Glances snap (saccade-like); everything else eases.
     const float k = Ease(dt, 18);
-    gaze_x_ += (Clampf(gx, -1.0f, 1.0f) - gaze_x_) * k;
-    gaze_y_ += (Clampf(gy, -1.0f, 1.0f) - gaze_y_) * k;
+    gaze_x_ += (gx - gaze_x_) * k;
+    gaze_y_ += (gy - gaze_y_) * k;
 }
 
 void EyeFace::Render()
@@ -520,6 +552,16 @@ void EyeFace::Render()
         blinking_ = false;
         next_blink_ = now + 900;
         return;
+    }
+
+    // A sound just landed: turn towards it before recomputing the face.
+    float sound_dir = 0.0f;
+    float sound_level = 0.0f;
+    if (SoundDirection::GetInstance().Take(sound_dir, sound_level)) {
+        // Loudness only trims the turn: a quiet sound from the side should still
+        // be answered, just less emphatically.
+        LookAt(sound_dir, 0.80f + 0.20f * sound_level);
+        ESP_LOGI("EyeFace", "sound gaze dir=%+.2f level=%.2f", sound_dir, sound_level);
     }
 
     UpdateGaze(dt);

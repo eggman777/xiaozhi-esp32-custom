@@ -4,6 +4,8 @@
 #include <driver/i2c_master.h>
 #include <driver/i2s_tdm.h>
 
+#include "audio/sound_direction.h"
+
 #define TAG "BoxAudioCodec"
 
 BoxAudioCodec::BoxAudioCodec(void* i2c_master_handle, int input_sample_rate, int output_sample_rate,
@@ -204,6 +206,10 @@ void BoxAudioCodec::EnableInput(bool enable) {
             .mclk_multiple = 0,
         };
         if (input_reference_) {
+            // Upstream mapping, restored: channel 1 is the playback reference the
+            // device-side AEC feeds on. Reading MIC2 here instead silently turns
+            // the user's own voice into "echo" to cancel, which leaves ASR with
+            // nothing and the device stuck in listening.
             fs.channel_mask |= ESP_CODEC_DEV_MAKE_CHANNEL_MASK(1);
         }
         ESP_ERROR_CHECK(esp_codec_dev_open(input_dev_, &fs));
@@ -244,9 +250,22 @@ void BoxAudioCodec::EnableOutput(bool enable) {
     AudioCodec::EnableOutput(enable);
 }
 
+// The direction estimator needs two microphones in the input stream, but the
+// board reserves input channel 1 for the AEC playback reference. Running both
+// at once is not possible with two I2S slots, so this stays off until that is
+// resolved; the code is kept so the switch is one line.
+#define SOUND_DIRECTION_ENABLED 0
+
 int BoxAudioCodec::Read(int16_t* dest, int samples) {
     if (input_enabled_) {
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_read(input_dev_, (void*)dest, samples * sizeof(int16_t)));
+#if SOUND_DIRECTION_ENABLED
+        if (input_channels_ == 2 && dest != nullptr) {
+            // Side-channel: the same block also goes to the wake word engine, this
+            // only reads it. No allocation, no blocking, no state on the capture path.
+            SoundDirection::GetInstance().Feed(dest, samples / input_channels_);
+        }
+#endif
     }
     return samples;
 }
@@ -254,6 +273,10 @@ int BoxAudioCodec::Read(int16_t* dest, int samples) {
 int BoxAudioCodec::Write(const int16_t* data, int samples) {
     if (output_enabled_) {
         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(output_dev_, (void*)data, samples * sizeof(int16_t)));
+        // The speaker is a few centimetres from the mics, so its own voice is the
+        // loudest thing the direction estimator will ever see. Tell it to stand
+        // down until the block has actually been played out.
+        SoundDirection::GetInstance().NotifySpeakerActive(samples / output_channels_);
     }
     return samples;
 }

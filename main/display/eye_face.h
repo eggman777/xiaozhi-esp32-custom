@@ -43,6 +43,14 @@ public:
     /** Accelerometer tilt in the -1..1 range; consumed by the render timer. */
     void SetTilt(float x, float y);
 
+    /**
+     * Glances towards a sound for about a second, then eases back. `dir` is
+     * -1 (left) to +1 (right), `strength` scales how far the eyes travel. This is
+     * an event, not a state: it also schedules a blink so the turn reads as
+     * "I heard that" rather than the eyes sliding on their own.
+     */
+    void LookAt(float dir, float strength = 1.0f);
+
     /** Eye ink and the colour painted over it for eyelids. Theme dependent. */
     void SetColors(lv_color_t eye, lv_color_t bg);
 
@@ -126,6 +134,10 @@ private:
     uint32_t next_glance_ = 1500;
     float glance_x_ = 0, glance_y_ = 0;
     float gaze_x_ = 0, gaze_y_ = 0;
+
+    // Sound-triggered glance: decays on its own, so it never becomes a state.
+    std::atomic<float> look_x_{0};
+    uint32_t look_until_ = 0;
 
     std::atomic<float> tilt_x_{0};
     std::atomic<float> tilt_y_{0};
