@@ -148,9 +148,16 @@ void SystemInfo::PrintTaskList() {
 }
 
 void SystemInfo::PrintHeapStats() {
+    // internal SRAM (DMA-capable, the scarce one)
     int free_sram = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
     int min_free_sram = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
-    ESP_LOGI(TAG, "free sram: %u minimal sram: %u", free_sram, min_free_sram);
+    int largest_sram = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    ESP_LOGI(TAG, "free sram: %u minimal sram: %u largest sram: %u", free_sram, min_free_sram, largest_sram);
+    // PSRAM: plenty of capacity, but fragmentation matters more than total free
+    int free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    int min_free_psram = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM);
+    int largest_psram = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    ESP_LOGI(TAG, "free psram: %u minimal psram: %u largest psram: %u", free_psram, min_free_psram, largest_psram);
 }
 
 void SystemInfo::PrintPmLocks() {

@@ -163,22 +163,41 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
 
     ESP_LOGI(TAG, "Initialize LVGL port");
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
-    port_cfg.task_priority = 1;
+    // GUI 任务原先被压到优先级 1，任何网络/音频任务都能抢走 CPU，
+    // 导致一帧画到一半被打断。4 是 esp_lvgl_port 的默认值，也低于音频链路。
+    port_cfg.task_priority = 4;
+    port_cfg.timer_period_ms = 5;
 #if CONFIG_SOC_CPU_CORES_NUM > 1
     port_cfg.task_affinity = 1;
 #endif
     lvgl_port_init(&port_cfg);
 
     ESP_LOGI(TAG, "Adding LCD display");
-    // SPI LCD still needs an internal DMA bounce buffer for PSRAM sources.
-    // A full-frame transfer (~150KB) cannot allocate that bounce buffer, so
-    // keep a small DMA strip in internal SRAM and partial refresh.
+    // 双缓冲的两个 draw buffer **必须放内部 DMA RAM**，不能放 PSRAM。
+    // 依据 esp_driver_spi/src/gpspi/spi_common.c:429 spicommon_dma_setup_priv_buffer()：
+    //   use_psram 由 SPI_TRANS_DMA_USE_PSRAM 决定，而 esp_lcd 从不设置该标志，
+    //   于是 PSRAM 源 buffer 的 need_malloc 恒为 true，每发一块就要在内部
+    //   DMA RAM 里现分配一块等大缓冲再 memcpy 一次。块给到 30KB 时，只要
+    //   内部 RAM 一紧（例如连云端 TLS 握手）就会：
+    //     E spicommon_dma_setup_priv_buffer: Failed to allocate priv TX buffer
+    //     E lcd_panel.io.spi: spi transmit (queue) color failed
+    //   传输失败 → on_color_trans_done 不触发 → LVGL 永远等 flush_ready
+    //   → GUI 任务死锁 → 应用任务卡在 LVGL 锁 → 音频链路一起停（AFE 刷 full）。
+    //
+    // 另一个硬约束：ESP32-S3 单次 SPI DMA 传输上限 SPI_LL_DMA_MAX_BIT_LEN
+    // = 1<<18 bit = 32768 字节，超出 check_trans_valid() 直接返回
+    // ESP_ERR_INVALID_ARG，同样导致上面的死锁。整帧 115200 字节约为上限的 3.5 倍。
+    //
+    // 因此取 240 x 32 x 2 = 15360 字节/块（两块共 30 KiB 内部 RAM）：
+    //   - 远低于 32768，单次 flush 绝不超限；
+    //   - 内部 DMA + 4 字节对齐 → 不触发任何中转缓冲分配；
+    //   - LVGL PARTIAL 模式按 get_max_row() 自动切条，重叠依然成立。
     const lvgl_port_display_cfg_t display_cfg = {
         .io_handle = panel_io_,
         .panel_handle = panel_,
         .control_handle = nullptr,
-        .buffer_size = static_cast<uint32_t>(width_ * 20),
-        .double_buffer = false,
+        .buffer_size = static_cast<uint32_t>(width_ * 32),
+        .double_buffer = true,
         .trans_size = 0,
         .hres = static_cast<uint32_t>(width_),
         .vres = static_cast<uint32_t>(height_),
@@ -210,6 +229,28 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
     if (offset_x != 0 || offset_y != 0) {
         lv_display_set_offset(display_, offset_x, offset_y);
     }
+
+    // 每秒打印一次真实渲染帧率，方便量化改动前后差异；不需要时删掉这段即可。
+    lv_display_add_event_cb(
+        display_,
+        [](lv_event_t* e) {
+            static uint32_t frames = 0;
+            static int64_t t0 = 0;
+            if (lv_event_get_code(e) != LV_EVENT_RENDER_READY) {
+                return;
+            }
+            frames++;
+            int64_t now = esp_timer_get_time();
+            if (t0 == 0) {
+                t0 = now;
+            }
+            if (now - t0 >= 1000000) {
+                ESP_LOGI(TAG, "render fps: %u", (unsigned)(frames * 1000000LL / (now - t0)));
+                frames = 0;
+                t0 = now;
+            }
+        },
+        LV_EVENT_RENDER_READY, nullptr);
 }
 
 // RGB LCD implementation
@@ -1032,6 +1073,13 @@ void LcdDisplay::SetupUI() {
     bottom_bar_ = lv_obj_create(screen);
     lv_obj_set_width(bottom_bar_, LV_HOR_RES);
     lv_obj_set_height(bottom_bar_, LV_SIZE_CONTENT);
+    /* Cap the bar at two text lines. On this 240x240 panel the text font has a
+       28px line box, so three lines would reach y=148 and the eyes (bold
+       layout: centre 104, half-height up to 75 when gazing down) end around
+       y=158-177: the bar's translucent background would then sit on top of the
+       lower edge of the eyes. Two lines stop at y=176 and stay clear. */
+    lv_obj_set_style_max_height(
+        bottom_bar_, text_font->line_height * 2 + lvgl_theme->spacing(8), 0);
     lv_obj_set_style_radius(bottom_bar_, 0, 0);
     lv_obj_set_style_bg_color(bottom_bar_, lvgl_theme->background_color(), 0);
     lv_obj_set_style_bg_opa(bottom_bar_, LV_OPA_50, 0);
@@ -1044,7 +1092,11 @@ void LcdDisplay::SetupUI() {
     /* chat_message_label_ placed in bottom_bar_, multiline wrapped display */
     chat_message_label_ = lv_label_create(bottom_bar_);
     lv_label_set_text(chat_message_label_, "");
-    lv_obj_set_width(chat_message_label_, LV_HOR_RES - lvgl_theme->spacing(8));
+    /* Fill the bar's content box exactly. Using LV_HOR_RES - spacing(8) here made
+       the label 8px wider than the padded content area, so wrapped lines were
+       measured against a width the parent never had. */
+    lv_obj_set_width(chat_message_label_, lv_pct(100));
+    lv_obj_set_height(chat_message_label_, LV_SIZE_CONTENT);
     lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(chat_message_label_, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(chat_message_label_, lvgl_theme->text_color(), 0);
@@ -1161,8 +1213,22 @@ void LcdDisplay::SetChatMessage(const char* role, const char* content) {
     }
 #if CONFIG_USE_MULTILINE_CHAT_MESSAGE
     // Re-align bottom_bar_ after text change so it stays anchored to the bottom
-    // as its height adapts to the wrapped content.
+    // as its height adapts to the wrapped content. The layout pass has to run
+    // first: aligning against the previous (often one-line) height pinned the bar
+    // in place, so a second wrapped line was clipped off the bottom of the screen.
     if (bottom_bar_ != nullptr) {
+        // Text taller than the bar's cap gets an ellipsis instead of a hard cut.
+        const int32_t cap = lv_obj_get_style_max_height(bottom_bar_, LV_PART_MAIN) -
+                            lv_obj_get_style_pad_top(bottom_bar_, LV_PART_MAIN) -
+                            lv_obj_get_style_pad_bottom(bottom_bar_, LV_PART_MAIN);
+        lv_obj_set_height(chat_message_label_, LV_SIZE_CONTENT);
+        lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_WRAP);
+        lv_obj_update_layout(chat_message_label_);
+        if (cap > 0 && lv_obj_get_height(chat_message_label_) > cap) {
+            lv_obj_set_height(chat_message_label_, cap);
+            lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_DOT);
+        }
+        lv_obj_update_layout(bottom_bar_);
         lv_obj_align(bottom_bar_, LV_ALIGN_BOTTOM_MID, 0, 0);
     }
 #endif

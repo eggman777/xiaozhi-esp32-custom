@@ -1,4 +1,4 @@
-CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_COMPILER_CXX_EXCEPTIONS=n
 CONFIG_COMPILER_CXX_RTTI=n
 
@@ -52,7 +52,15 @@ CONFIG_LV_USE_CLIB_MALLOC=y
 CONFIG_LV_USE_CLIB_STRING=y
 CONFIG_LV_USE_CLIB_SPRINTF=y
 CONFIG_LV_USE_IMGFONT=y
+# LVGL's default 33ms refresh period caps every animation at ~30fps, which is
+# what made the launcher scroll feel laggy. 10ms gives the flush loop room to
+# run at the SPI's own limit instead.
+CONFIG_LV_DEF_REFR_PERIOD=10
 CONFIG_LV_USE_ASSERT_STYLE=y
+
+# 100Hz 的 tick 只能以 10ms 为粒度调度，LVGL 5ms 的 flush 周期会被量化成
+# 10ms，帧节奏一顿一顿。1000Hz 让刷新和动画的节拍真正细下来。
+CONFIG_FREERTOS_HZ=1000
 
 # Use compressed font
 CONFIG_LV_FONT_FMT_TXT_LARGE=y

@@ -1,6 +1,8 @@
 #include "wifi_board.h"
 #include "codecs/box_audio_codec.h"
 #include "display/lcd_display.h"
+#include "display/eye_face.h"
+#include "display/lvgl_display/lvgl_theme.h"
 #include "system_reset.h"
 #include "application.h"
 #include "button.h"
@@ -62,9 +64,76 @@ class HomeDisplay : public SpiLcdDisplay {
 public:
     using SpiLcdDisplay::SpiLcdDisplay;
 
+    ~HomeDisplay() override {
+        delete eye_face_;
+        eye_face_ = nullptr;
+    }
+
+    // Swap the static emoji for the procedural eyes. Everything else in the chat
+    // UI keeps its original layout: the eyes live inside emoji_box_, so the
+    // existing show/hide paths (preview image, backlight sleep) still apply.
+    void SetupUI() override {
+        if (eyes_created_) {
+            return;
+        }
+        SpiLcdDisplay::SetupUI();
+        if (!IsSetupUICalled()) {
+            return;
+        }
+        eyes_created_ = true;
+
+        DisplayLockGuard lock(this);
+        lv_obj_set_size(emoji_box_, LV_HOR_RES, LV_VER_RES);
+        lv_obj_align(emoji_box_, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(emoji_box_, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(emoji_label_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(emoji_image_, LV_OBJ_FLAG_HIDDEN);
+
+        eye_face_ = new EyeFace();
+        if (auto* theme = static_cast<LvglTheme*>(current_theme_)) {
+            eye_face_->SetColors(theme->text_color(), theme->background_color());
+        }
+        // bold layout, tuned offline on the 240x240 panel: 55x108 eye, 41px apart.
+        EyeFace::Layout layout;
+        layout.scale = 0.72f;
+        layout.half = 48.0f;
+        layout.center_y = 104;
+        eye_face_->Create(emoji_box_, layout);
+    }
+
+    bool SetEmotion(const char* emotion) override {
+        if (eye_face_ == nullptr) {
+            return SpiLcdDisplay::SetEmotion(emotion);
+        }
+        DisplayLockGuard lock(this);
+        return eye_face_->SetEmotion(emotion);
+    }
+
+    void SetTheme(Theme* theme) override {
+        SpiLcdDisplay::SetTheme(theme);
+        if (eye_face_ != nullptr) {
+            DisplayLockGuard lock(this);
+            if (auto* lvgl_theme = static_cast<LvglTheme*>(current_theme_)) {
+                eye_face_->SetColors(lvgl_theme->text_color(), lvgl_theme->background_color());
+            }
+        }
+    }
+
+    // Powered by the QMI8658 once the IMU task feeds it; unused until then.
+    void SetTilt(float x, float y) {
+        if (eye_face_ != nullptr) {
+            eye_face_->SetTilt(x, y);
+        }
+    }
+
     void SetupHomeUI() override {
         HomeUI::GetInstance().Init(this);
     }
+
+private:
+    EyeFace* eye_face_ = nullptr;
+    bool eyes_created_ = false;
 };
 
 class CustomBoard : public WifiBoard {
@@ -197,7 +266,9 @@ private:
         io_config.cs_gpio_num = DISPLAY_CS_PIN;
         io_config.dc_gpio_num = DISPLAY_DC_PIN;
         io_config.spi_mode = DISPLAY_SPI_MODE;
-        io_config.pclk_hz = 40 * 1000 * 1000;
+        // 60 MHz halves the per-frame transfer time versus the stock 40 MHz and
+        // stays inside the ST7789 write-cycle spec (16 ns -> 62.5 MHz).
+        io_config.pclk_hz = 60 * 1000 * 1000;
         io_config.trans_queue_depth = 10;
         io_config.lcd_cmd_bits = 8;
         io_config.lcd_param_bits = 8;
@@ -374,7 +445,21 @@ public:
     virtual Display* GetDisplay() override {
         return display_;
     }
-    
+
+    virtual bool ReadAccelerometer(float& x, float& y, float& z) override {
+        if (!imu_ready_) {
+            return false;
+        }
+        qmi8658_data_t data;
+        if (qmi8658_read_sensor_data(&imu_dev_, &data) != ESP_OK) {
+            return false;
+        }
+        x = data.accelX;
+        y = data.accelY;
+        z = data.accelZ;
+        return true;
+    }
+
     virtual Backlight* GetBacklight() override {
         static PwmBacklight backlight(DISPLAY_BACKLIGHT_PIN, DISPLAY_BACKLIGHT_OUTPUT_INVERT);
         return &backlight;

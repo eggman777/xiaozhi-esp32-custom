@@ -77,6 +77,9 @@ public:
     virtual Led* GetLed();
     virtual AudioCodec* GetAudioCodec() = 0;
     virtual bool GetTemperature(float& esp32temp);
+    // Optional inertial data for apps (e.g. gravity-driven water). Boards that
+    // have no IMU simply return false and leave the outputs untouched.
+    virtual bool ReadAccelerometer(float& x, float& y, float& z) { return false; }
     virtual Display* GetDisplay();
     virtual Camera* GetCamera();
     virtual NetworkInterface* GetNetwork() = 0;

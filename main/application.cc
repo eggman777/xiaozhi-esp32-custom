@@ -1455,6 +1455,12 @@ bool Application::CanEnterSleepMode() {
         return false;
     }
 
+    // The water game needs continuous motion to look right; a 60s dim or 300s
+    // shutdown would interrupt it the same way it would a pomodoro session.
+    if (HomeUI::GetInstance().IsWaterActive()) {
+        return false;
+    }
+
     if (GetDeviceState() != kDeviceStateIdle) {
         return false;
     }

@@ -3,13 +3,16 @@
 #include "display.h"
 #include "lvgl_theme.h"
 #include "settings.h"
+#include "board.h"
 
 #include <material_symbols.h>
 
 #include <esp_log.h>
+#include <esp_heap_caps.h>
 #include <esp_timer.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <time.h>
@@ -24,6 +27,10 @@ LV_FONT_DECLARE(font_material_symbols_20_4);
 // 12px keeps Chinese labels compact on the 240x240 screen; large digits use
 // the board's noto font instead.
 LV_FONT_DECLARE(pomo_ui_12);
+// 68px digits + ':' for the clock face, generated with lv_font_conv from
+// Segoe UI Semibold: main/assets/fonts/clock_digits_68.c. Cap height 50px,
+// "18:33" measures 167px, which leaves ~14px of air to the dot ring.
+LV_FONT_DECLARE(clock_digits_68);
 
 namespace {
 
@@ -41,10 +48,162 @@ constexpr uint32_t kSubtleColor = 0x64748B;
 constexpr uint32_t kHintColor = 0x3A4654;
 constexpr uint32_t kHintColorLight = 0x94A3B8;
 constexpr uint32_t kRingColor = 0xE2E8F0;
+// Stepper (+/-) buttons on the pomodoro settings page. The fill is deliberately
+// darker than the old 0xE8EEF6: on a white card that shade is ~1.06:1 contrast,
+// i.e. invisible on this panel, which made the "-" button look like it was not
+// drawn at all. A visible border pins the shape even in bright light.
+constexpr uint32_t kStepBtnColor = 0xE1E8F2;
+constexpr uint32_t kStepBtnBorderColor = 0xC7D4E6;
+
+// Clock dial. The page is a watch face rather than a card: a ring of 60 dots at
+// radius 98 (one per second), the elapsed seconds of the current minute filled
+// in the app accent, and a 68px digits-only font for the time. The board fonts
+// stop at 30px, which is why the previous version read as empty.
+constexpr uint32_t kClockBgTop = 0xFBFCFE;
+constexpr uint32_t kClockBgBottom = 0xE7EDF7;
+constexpr uint32_t kClockInk = 0x0F172A;
+constexpr uint32_t kClockDateColor = 0x64748B;
+constexpr uint32_t kClockDotMinorColor = 0xADBACA;  // 59 minute/second marks
+constexpr uint32_t kClockDotMajorColor = 0x7B8BA1;  // every fifth one
+constexpr uint32_t kClockDotPassedColor = 0x8B5CF6; // same purple as the app
+constexpr int kClockDialCx = 120;
+constexpr int kClockDialCy = 116;
+constexpr int kClockDialR = 98;
+constexpr int kClockDotMinorPx = 3;
+constexpr int kClockDotMajorPx = 5;
+// Label centres relative to the screen centre (120,120). The time sits a little
+// above the dial centre so the date line and the bottom of the ring balance.
+constexpr int kClockTimeYOffset = -12;
+constexpr int kClockDateYOffset = 32;
+
+// How far outside a button's expanded rect a tap may land and still be counted.
+// Taps are resolved on RELEASED (see HandleGlobalRelease), and a finger always
+// rolls a little between touchdown and liftoff. Without this slop a tap that
+// looks dead-on silently does nothing.
+constexpr int kHotspotSlopPx = 12;
+
+// Bottom-edge swipe-to-go-back gesture.
+//
+// The gesture must START inside the bottom strip of the panel -- pressing in
+// the middle of a page and flicking upward is an ordinary drag/scroll and must
+// not navigate away. Measured against touch_down_y_, not the release point:
+// by the time the finger lifts it has already travelled into the middle of the
+// screen, so the release point cannot tell where the gesture began.
+//
+// Because the strip is only 56px tall, the required travel is shorter than a
+// free-space swipe, and the 2:1 slope test keeps diagonal drags from counting.
+constexpr int kSwipeReturnZoneH = 56;    // bottom strip height, screen is 240px
+constexpr int kSwipeReturnRise = 28;     // minimum upward travel inside the strip
+constexpr int kSwipeReturnSlopeN = 2;    // require |dy| >= 2*|dx| (within ~27 deg)
+
+// TEMPORARY: logs every release on a page above the launcher together with the
+// three gesture tests, so serial output proves which path fired. Verified on
+// hardware 2026-12-12; flip to true again to re-check after touching this code.
+constexpr bool kLogBackGesture = false;
+
+// Launcher scroll viewport. The header keeps rows 0-60, cards are 52px tall
+// with 8px gaps so four of them need 232px against a 176px window.
+constexpr int kLauncherViewY = 64;
+constexpr int kLauncherViewH = 176;
+constexpr int kLauncherCardH = 52;
+constexpr int kLauncherGap = 8;
+constexpr int kLauncherStep = kLauncherCardH + kLauncherGap;
+
+// Liquid water game.
+//   160x160 canvas centred on the 240x240 panel. The puddle is a closed ring of
+//   boundary points: perimeter springs hold the outline together, a bending term
+//   keeps it round, and an internal pressure pins the enclosed area. Gravity acts
+//   on every point, so the puddle slides to whichever edge is low, squashes
+//   against the wall and wobbles when it is stirred.
+//
+//   Two grid models were tried before this one (shallow water, then drops in a
+//   density field) and both share the same fatal property: without surface
+//   tension a depth field has exactly one equilibrium, a uniform film. Level, the
+//   puddle fades into a one-cell sheet that renders as nothing; tilted, it
+//   stretches into a pencil-thin tongue along the wall. A ring is constrained
+//   directly instead -- area and outline -- so it cannot do either, and it runs in
+//   a fraction of the time with no stability limits at all.
+constexpr int kWaterCanvasSize = 160;
+constexpr int kWaterCanvasY = 56;
+constexpr int kWaterGrid = 60;
+
+// C2 tuning (measured offline, then on the board). Larger footprint for a
+// little more water, and one notch softer so the puddle deforms instead of
+// springing back to a disc. kWaterEdgeK is deliberately left alone: softening
+// it as well was what made the corner outline go blocky.
+constexpr int kWaterRingPoints = 28;
+constexpr float kWaterArea = 620.0f;       // footprint in cells, ~17% of 60x60
+constexpr float kWaterEdgeK = 260.0f;      // perimeter springs
+constexpr float kWaterBendK = 80.0f;       // bending, keeps the outline round
+constexpr float kWaterPressK = 820.0f;     // internal pressure -> area is held
+constexpr float kWaterGravAcc = 950.0f;    // cells/s^2 per unit of screen gravity
+constexpr float kWaterDamp = 0.985f;       // velocity damping per substep
+constexpr float kWaterBounce = 0.21f;      // wall restitution
+constexpr float kWaterVmax = 160.0f;       // sanity clamp, cells/s
+constexpr float kWaterFilterAlpha = 0.22f; // accelerometer low-pass
+constexpr int kWaterSubsteps = 4;
+constexpr int kWaterFps = 45;
+
+// Padding added around the outline's bounding box before it is used as the
+// repaint rect: 1px of antialiasing plus the 3px drop-shadow offset.
+constexpr int kWaterDirtyPad = 4;
+
+// Widening applied to the coverage buffer clear, so the shadow pass (which
+// samples at a negative offset) never reads last frame's water.
+constexpr int kWaterClearPad = 4;
+
+// Shading. Depth is measured in grid cells from the outline: 0 at the edge.
+// kWaterDepthFull is where the body colour is reached. The old pipeline smeared
+// this gradient across the whole interior, which is why the puddle read as a
+// shaded sphere instead of a flat film. Kept tight (1.7 cells) on purpose: a
+// wider ramp both looked spherical again and exposed the chamfer quantisation
+// as a beaded dark collar around the puddle.
+constexpr float kWaterDepthFull = 1.7f;
+
+// Inner glint: a thin bright line sitting just INSIDE the contour, which is
+// drawn darker. A bright line on the contour itself reads as a white gap against
+// the drop shadow; one cell in, it reads as a meniscus.
+constexpr float kWaterGlintAt = 1.15f;   // cells from the outline
+constexpr float kWaterGlintWidth = 0.55f;
+constexpr float kWaterGlintAmp = 38.0f;
+
+// Drop shadow: a pixel is shadowed by water found at (-dx,-dy), i.e. light comes
+// from the top-left. Tight offsets matter -- an offset large enough to leave a
+// lit band between puddle and shadow looks like a crack in the card.
+constexpr int kWaterShadowDX = 1;
+constexpr int kWaterShadowDY = 2;
+constexpr float kWaterShadowStrength = 0.15f;
+
+// Outline capacity: one Catmull-Rom point per ring span.
+constexpr int kWaterOutlineMax = 2 * kWaterRingPoints + 2;
+
+// IMU axis mapping, measured on this board with the CALIB probe rather than
+// guessed. Median readings while holding four poses:
+//     flat, screen up        ax=-0.85  ay=-0.82  az=-11.2
+//     right edge pressed     ax=+5.84  ay=-0.80  az=-8.59
+//     far (top) edge pressed ax=-0.84  ay=-7.65  az=-8.39
+//     stood upright          ax=-0.92  ay=+9.08  az=-1.98
+// The reported vector points along gravity, so screen X (rightwards) is +ax
+// and screen Y (downwards) is +ay, both with a positive sign.
+//
+// Both in-plane axes sit at about -0.84 instead of 0 when the board is flat.
+// That bias is 0.075 g and was being fed to the simulation as a permanent
+// sideways push, which dragged the puddle into a corner and held it there --
+// the puddle only ever moved when a reset re-seeded it. It is subtracted
+// before use, and a small deadzone keeps sensor noise from creeping the water.
+constexpr float kWaterAxisXSign = 1.0f;
+constexpr float kWaterAxisYSign = 1.0f;
+constexpr float kWaterBiasX = -0.85f;
+constexpr float kWaterBiasY = -0.82f;
+constexpr float kWaterDeadzone = 0.030f;  // normalised, roughly 2 degrees
 
 // Logical actions dispatched by the global input router.
 enum InputAction {
     kActNone = 0,
+    kActOpenAi,
+    kActOpenClock,
+    kActOpenPomo,
+    kActOpenWater,
     kActPomoSettings,
     kActPomoToggle,
     kActPomoReset,
@@ -84,8 +243,8 @@ lv_obj_t* CreateCard(lv_obj_t* parent, const char* icon, uint32_t badge_color,
                      lv_event_cb_t callback, const lv_font_t* title_font,
                      const lv_font_t* subtitle_font, const lv_font_t* icon_font) {
     lv_obj_t* card = lv_obj_create(parent);
-    lv_obj_set_size(card, 208, 48);
-    lv_obj_set_style_radius(card, 14, 0);
+    lv_obj_set_size(card, 208, 52);
+    lv_obj_set_style_radius(card, 16, 0);
     lv_obj_set_style_bg_color(card, lv_color_hex(kCardColor), 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(card, 1, 0);
@@ -93,7 +252,10 @@ lv_obj_t* CreateCard(lv_obj_t* parent, const char* icon, uint32_t badge_color,
     lv_obj_set_style_pad_all(card, 0, 0);
     lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(card, callback, LV_EVENT_CLICKED, nullptr);
+    // Card activation goes through the global coordinate router instead of an
+    // LV_EVENT_CLICKED callback: a drag that scrolls the list must not also
+    // open the app under the finger.
+    (void)callback;
 
     lv_obj_t* badge = lv_obj_create(card);
     lv_obj_set_size(badge, 34, 34);
@@ -102,7 +264,7 @@ lv_obj_t* CreateCard(lv_obj_t* parent, const char* icon, uint32_t badge_color,
     lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(badge, 0, 0);
     lv_obj_set_style_pad_all(badge, 0, 0);
-    lv_obj_align(badge, LV_ALIGN_LEFT_MID, 9, 0);
+    lv_obj_align(badge, LV_ALIGN_LEFT_MID, 10, 0);
     lv_obj_remove_flag(badge, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
 
@@ -117,16 +279,38 @@ lv_obj_t* CreateCard(lv_obj_t* parent, const char* icon, uint32_t badge_color,
     lv_label_set_text(title_label, title);
     lv_obj_set_style_text_font(title_label, title_font, 0);
     lv_obj_set_style_text_color(title_label, lv_color_hex(kTextColor), 0);
-    lv_obj_align(title_label, LV_ALIGN_TOP_LEFT, 54, 5);
+    lv_obj_align(title_label, LV_ALIGN_TOP_LEFT, 52, 6);
     lv_obj_remove_flag(title_label, LV_OBJ_FLAG_CLICKABLE);
 
     lv_obj_t* subtitle_label = lv_label_create(card);
     lv_label_set_text(subtitle_label, subtitle);
     lv_obj_set_style_text_font(subtitle_label, subtitle_font, 0);
     lv_obj_set_style_text_color(subtitle_label, lv_color_hex(kSubtleColor), 0);
-    lv_obj_align(subtitle_label, LV_ALIGN_BOTTOM_LEFT, 54, -5);
+    lv_obj_align(subtitle_label, LV_ALIGN_BOTTOM_LEFT, 52, -6);
     lv_obj_remove_flag(subtitle_label, LV_OBJ_FLAG_CLICKABLE);
     return card;
+}
+
+// A solid rounded bar, used to draw the +/- glyphs of a stepper button.
+//
+// These are shapes rather than text on purpose: pomo_ui_12 is a hand-subset
+// font whose character list contains '+' (U+002B) but not '-' (U+002D), so a
+// label holding "-" renders as nothing at all -- an invisible button. Drawing
+// the glyph keeps the two buttons symmetric and immune to the font subset.
+lv_obj_t* CreateBar(lv_obj_t* parent, int w, int h, int y_ofs) {
+    lv_obj_t* bar = lv_obj_create(parent);
+    lv_obj_set_size(bar, w, h);
+    lv_obj_set_style_radius(bar, (h < w ? h : w) / 2, 0);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(kTextColor), 0);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(bar, 0, 0);
+    lv_obj_set_style_shadow_width(bar, 0, 0);
+    lv_obj_set_style_outline_width(bar, 0, 0);
+    lv_obj_set_style_pad_all(bar, 0, 0);
+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_align(bar, LV_ALIGN_CENTER, 0, y_ofs);
+    return bar;
 }
 
 }  // namespace
@@ -161,6 +345,7 @@ void HomeUI::Init(Display* display) {
     while ((indev = lv_indev_get_next(indev)) != nullptr) {
         if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER) {
             lv_indev_add_event_cb(indev, OnGlobalInput, LV_EVENT_PRESSED, nullptr);
+            lv_indev_add_event_cb(indev, OnGlobalInput, LV_EVENT_PRESSING, nullptr);
             lv_indev_add_event_cb(indev, OnGlobalInput, LV_EVENT_RELEASED, nullptr);
             ESP_LOGI(TAG, "Global touch router attached to pointer indev");
         }
@@ -185,7 +370,109 @@ void HomeUI::Init(Display* display) {
     if (esp_timer_create(&pomo_args, &pomo_timer_) == ESP_OK) {
         esp_timer_start_periodic(pomo_timer_, 1000 * 1000);
     }
+
+    esp_timer_create_args_t calib_args = {};
+    calib_args.callback = OnCalibTimer;
+    calib_args.arg = this;
+    calib_args.dispatch_method = ESP_TIMER_TASK;
+    calib_args.name = "home_calib";
+    calib_args.skip_unhandled_events = false;
+    esp_timer_handle_t calib_timer = nullptr;
+    if (esp_timer_create(&calib_args, &calib_timer) == ESP_OK) {
+        esp_timer_start_periodic(calib_timer, 250 * 1000);
+    }
+
+    // The water simulation runs in its own task instead of an esp_timer
+    // callback: a frame takes several milliseconds, which must not block the
+    // shared esp_timer task. The task idles when the game is not visible.
+    if (water_task_ == nullptr) {
+        BaseType_t ok = xTaskCreatePinnedToCore(WaterTask, "water_sim", 4096, this, 3,
+                                                &water_task_, 0);
+        if (ok != pdPASS) {
+            ESP_LOGE(TAG, "Failed to start water simulation task");
+            water_task_ = nullptr;
+        }
+    }
     ESP_LOGI(TAG, "HomeUI initialized");
+}
+
+// TEMPORARY gravity calibration probe. Prints the raw accelerometer vector at
+// 4 Hz so the mapping from sensor axes to screen X/Y can be measured by holding
+// the board in known poses. It is skipped while the water game runs, since the
+// simulation task already polls the sensor every frame.
+void HomeUI::OnCalibTimer(void* arg) {
+    auto* self = static_cast<HomeUI*>(arg);
+    if (self->active_page_ == Page::kWater) {
+        return;
+    }
+    float ax = 0.0f;
+    float ay = 0.0f;
+    float az = 0.0f;
+    if (!Board::GetInstance().ReadAccelerometer(ax, ay, az)) {
+        return;
+    }
+    const float mag = sqrtf(ax * ax + ay * ay + az * az);
+    ESP_LOGI("CALIB", "ax=%.3f ay=%.3f az=%.3f |a|=%.2f", ax, ay, az, mag);
+}
+
+// ======================= Clock face =======================
+// The old clock page was a hollow circle with a 30px time in the middle, which
+// on a 240px panel left ~80% of the dial empty. It is redrawn as a watch dial:
+//
+//   * a ring of 60 dots (one per second, every fifth one larger) at r=98
+//   * the elapsed seconds of the current minute are filled in the app accent,
+//     so the dial visibly fills once a minute -- that is the only animation
+//   * the time is rendered with a dedicated 68px digits-only font; the board
+//     fonts top out at 30px, which is what made the page look empty
+//   * weekday + day + month sit under the time like a watch date window
+//
+// The dots are 60 tiny LVGL objects rather than one canvas because only two of
+// them change per second: a canvas would have to be repainted as a whole (and
+// a 240x240 RGB565 canvas does not even fit the internal RAM budget).
+void HomeUI::BuildClock() {
+    clock_screen_ = CreateScreen();
+    lv_obj_set_style_text_font(clock_screen_, &font_noto_sans_basic_20_4, 0);
+    // Very shallow vertical wash: it lifts the dial off the background without
+    // costing anything per second (the gradient is only painted on full redraw).
+    lv_obj_set_style_bg_color(clock_screen_, lv_color_hex(kClockBgTop), 0);
+    lv_obj_set_style_bg_grad_color(clock_screen_, lv_color_hex(kClockBgBottom), 0);
+    lv_obj_set_style_bg_grad_dir(clock_screen_, LV_GRAD_DIR_VER, 0);
+
+    for (int i = 0; i < kClockDotCount; ++i) {
+        const bool major = (i % 5) == 0;
+        const int size = major ? kClockDotMajorPx : kClockDotMinorPx;
+        const float ang = (-90.0f + 6.0f * i) * 3.14159265f / 180.0f;
+        const int x = kClockDialCx + lroundf(kClockDialR * cosf(ang)) - size / 2;
+        const int y = kClockDialCy + lroundf(kClockDialR * sinf(ang)) - size / 2;
+
+        lv_obj_t* dot = lv_obj_create(clock_screen_);
+        lv_obj_set_size(dot, size, size);
+        lv_obj_set_pos(dot, x, y);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(
+            dot, lv_color_hex(major ? kClockDotMajorColor : kClockDotMinorColor), 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(dot, 0, 0);
+        lv_obj_set_style_pad_all(dot, 0, 0);
+        lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
+        clock_dots_[i] = dot;
+    }
+
+    clock_time_ = lv_label_create(clock_screen_);
+    lv_label_set_text(clock_time_, "--:--");
+    lv_obj_set_style_text_font(clock_time_, &clock_digits_68, 0);
+    lv_obj_set_style_text_color(clock_time_, lv_color_hex(kClockInk), 0);
+    lv_obj_align(clock_time_, LV_ALIGN_CENTER, 0, kClockTimeYOffset);
+
+    clock_date_ = lv_label_create(clock_screen_);
+    lv_label_set_text(clock_date_, "--- -- ---");
+    lv_obj_set_style_text_font(clock_date_, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(clock_date_, lv_color_hex(kClockDateColor), 0);
+    lv_obj_set_style_text_letter_space(clock_date_, 2, 0);
+    lv_obj_align(clock_date_, LV_ALIGN_CENTER, 0, kClockDateYOffset);
+
+    AddSwipeUpLayer(clock_screen_, kHintColorLight);
 }
 
 void HomeUI::Build() {
@@ -210,13 +497,13 @@ void HomeUI::Build() {
     lv_label_set_text(title, "XueWei");
     lv_obj_set_style_text_font(title, hero_font, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(kTextColor), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 20, 16);
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 20, 8);
 
     lv_obj_t* subtitle = lv_label_create(launcher_screen_);
     lv_label_set_text(subtitle, "Choose an app");
     lv_obj_set_style_text_font(subtitle, subtitle_font, 0);
     lv_obj_set_style_text_color(subtitle, lv_color_hex(kSubtleColor), 0);
-    lv_obj_align(subtitle, LV_ALIGN_TOP_LEFT, 21, 54);
+    lv_obj_align(subtitle, LV_ALIGN_TOP_LEFT, 21, 46);
 
     lv_obj_t* badge = lv_obj_create(launcher_screen_);
     lv_obj_set_size(badge, 40, 40);
@@ -236,79 +523,59 @@ void HomeUI::Build() {
     lv_obj_center(badge_icon);
     lv_obj_remove_flag(badge_icon, LV_OBJ_FLAG_CLICKABLE);
 
-    // Cards are centered horizontally; CreateCard places them at (0,0), so align here.
-    // Compressed to 48px height so three cards fit the 240px screen.
-    lv_obj_t* ai_card = CreateCard(launcher_screen_, MATERIAL_SYMBOLS_CHAT_BUBBLE,
+    // Cards live in a LVGL-scrollable viewport. Native scrolling is used here
+    // because the touch panel reports PRESSED/RELEASED to the indev object, but
+    // LV_EVENT_PRESSING only goes to the pressed object - a drag handler on the
+    // indev itself never fires (that is why the first attempt could not scroll).
+    launcher_view_ = lv_obj_create(launcher_screen_);
+    lv_obj_set_size(launcher_view_, 240, kLauncherViewH);
+    lv_obj_set_pos(launcher_view_, 0, kLauncherViewY);
+    lv_obj_set_style_bg_opa(launcher_view_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(launcher_view_, 0, 0);
+    lv_obj_set_style_pad_top(launcher_view_, 0, 0);
+    lv_obj_set_style_pad_bottom(launcher_view_, 0, 0);
+    lv_obj_set_style_pad_left(launcher_view_, 0, 0);
+    lv_obj_set_style_pad_right(launcher_view_, 6, 0);
+    lv_obj_set_style_radius(launcher_view_, 0, 0);
+    lv_obj_set_scroll_dir(launcher_view_, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(launcher_view_, LV_SCROLLBAR_MODE_ACTIVE);
+    lv_obj_set_style_width(launcher_view_, 3, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(launcher_view_, lv_color_hex(0xCBD5E1), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(launcher_view_, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(launcher_view_, 2, LV_PART_SCROLLBAR);
+
+    lv_obj_t* ai_card = CreateCard(launcher_view_, MATERIAL_SYMBOLS_CHAT_BUBBLE,
                                    kAccentBlue, "Assistant", "Voice chat",
                                    OnAiClicked, title_font, subtitle_font, icon_font);
-    lv_obj_align(ai_card, LV_ALIGN_TOP_MID, 0, 84);
+    lv_obj_set_pos(ai_card, 13, 0);
+    RegisterHotspot(ai_card, kActOpenAi, Page::kLauncher, 0, 4, 4);
 
-    lv_obj_t* clock_card = CreateCard(launcher_screen_, MATERIAL_SYMBOLS_SCHEDULE,
+    lv_obj_t* clock_card = CreateCard(launcher_view_, MATERIAL_SYMBOLS_SCHEDULE,
                                       kAccentPurple, "Clock", "Time and date",
                                       OnClockClicked, title_font, subtitle_font,
                                       icon_font);
-    lv_obj_align(clock_card, LV_ALIGN_TOP_MID, 0, 140);
+    lv_obj_set_pos(clock_card, 13, kLauncherStep);
+    RegisterHotspot(clock_card, kActOpenClock, Page::kLauncher, 0, 4, 4);
 
-    lv_obj_t* pomo_card = CreateCard(launcher_screen_, MATERIAL_SYMBOLS_ALARM,
+    lv_obj_t* pomo_card = CreateCard(launcher_view_, MATERIAL_SYMBOLS_ALARM,
                                      kAccentRed, "Pomodoro", "Focus timer",
                                      OnPomoClicked, title_font, subtitle_font, icon_font);
-    lv_obj_align(pomo_card, LV_ALIGN_TOP_MID, 0, 196);
+    lv_obj_set_pos(pomo_card, 13, kLauncherStep * 2);
+    RegisterHotspot(pomo_card, kActOpenPomo, Page::kLauncher, 0, 4, 4);
+
+    lv_obj_t* water_card = CreateCard(launcher_view_, MATERIAL_SYMBOLS_ARROW_DOWNWARD,
+                                      kAccentBlue, "Water", "Tilt to flow",
+                                      OnWaterClicked, title_font, subtitle_font,
+                                      icon_font);
+    lv_obj_set_pos(water_card, 13, kLauncherStep * 3);
+    RegisterHotspot(water_card, kActOpenWater, Page::kLauncher, 0, 4, 4);
 
     // ---- Level 2: clock ----
-    clock_screen_ = CreateScreen();
-    lv_obj_set_style_text_font(clock_screen_, title_font, 0);
-
-    lv_obj_t* clock_title = lv_label_create(clock_screen_);
-    lv_label_set_text(clock_title, "Clock");
-    lv_obj_set_style_text_font(clock_title, title_font, 0);
-    lv_obj_set_style_text_color(clock_title, lv_color_hex(kTextColor), 0);
-    lv_obj_align(clock_title, LV_ALIGN_TOP_LEFT, 20, 18);
-
-    lv_obj_t* clock_badge = lv_obj_create(clock_screen_);
-    lv_obj_set_size(clock_badge, 36, 36);
-    lv_obj_set_style_radius(clock_badge, 18, 0);
-    lv_obj_set_style_bg_color(clock_badge, lv_color_hex(kAccentPurple), 0);
-    lv_obj_set_style_bg_opa(clock_badge, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(clock_badge, 0, 0);
-    lv_obj_set_style_pad_all(clock_badge, 0, 0);
-    lv_obj_align(clock_badge, LV_ALIGN_TOP_RIGHT, -20, 18);
-    lv_obj_remove_flag(clock_badge, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(clock_badge, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t* clock_badge_icon = lv_label_create(clock_badge);
-    lv_label_set_text(clock_badge_icon, MATERIAL_SYMBOLS_ALARM);
-    lv_obj_set_style_text_font(clock_badge_icon, icon_font, 0);
-    lv_obj_set_style_text_color(clock_badge_icon, lv_color_hex(kTextColor), 0);
-    lv_obj_center(clock_badge_icon);
-    lv_obj_remove_flag(clock_badge_icon, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t* ring = lv_obj_create(clock_screen_);
-    lv_obj_set_size(ring, 176, 176);
-    lv_obj_set_style_radius(ring, 88, 0);
-    lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(ring, 2, 0);
-    lv_obj_set_style_border_color(ring, lv_color_hex(kRingColor), 0);
-    lv_obj_set_style_pad_all(ring, 0, 0);
-    lv_obj_center(ring);
-    lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(ring, LV_OBJ_FLAG_SCROLLABLE);
-
-    clock_time_ = lv_label_create(clock_screen_);
-    lv_label_set_text(clock_time_, "--:--");
-    lv_obj_set_style_text_font(clock_time_, hero_font, 0);
-    lv_obj_set_style_text_color(clock_time_, lv_color_hex(kTextColor), 0);
-    lv_obj_align(clock_time_, LV_ALIGN_CENTER, 0, -14);
-
-    clock_date_ = lv_label_create(clock_screen_);
-    lv_label_set_text(clock_date_, "----/--/--");
-    lv_obj_set_style_text_font(clock_date_, title_font, 0);
-    lv_obj_set_style_text_color(clock_date_, lv_color_hex(kSubtleColor), 0);
-    lv_obj_align(clock_date_, LV_ALIGN_CENTER, 0, 28);
-
-    AddSwipeUpLayer(clock_screen_, kHintColorLight);
+    BuildClock();
 
     BuildPomodoro();
     BuildPomoSettings();
+    BuildWater();
 
     ShowLauncherLocked();
 }
@@ -353,8 +620,22 @@ void HomeUI::ShowPomodoro() {
     }
 }
 
+void HomeUI::ShowWater() {
+    if (display_ == nullptr) {
+        return;
+    }
+    DisplayLockGuard lock(display_);
+    if (lock) {
+        ShowWaterLocked();
+    }
+}
+
 bool HomeUI::IsPomodoroActive() const {
     return pomo_running_;
+}
+
+bool HomeUI::IsWaterActive() const {
+    return active_page_ == Page::kWater;
 }
 
 void HomeUI::SetChimeCallback(std::function<void()> cb) {
@@ -365,10 +646,19 @@ void HomeUI::SetWakeCallback(std::function<void()> cb) {
     on_wake_ = std::move(cb);
 }
 
+void HomeUI::SetLauncherScroll(int offset) {
+    if (launcher_view_ == nullptr) {
+        return;
+    }
+    lv_obj_scroll_to_y(launcher_view_, offset, LV_ANIM_OFF);
+}
+
 void HomeUI::ShowLauncherLocked() {
     active_page_ = Page::kLauncher;
+    water_visible_ = false;
     if (launcher_screen_ != nullptr) {
         lv_screen_load(launcher_screen_);
+        SetLauncherScroll(0);
     }
 }
 
@@ -382,6 +672,9 @@ void HomeUI::ShowAiLocked() {
 void HomeUI::ShowClockLocked() {
     active_page_ = Page::kClock;
     if (clock_screen_ != nullptr) {
+        // Force the whole dot ring to be repainted: the second cache is dropped
+        // while another page is visible.
+        clock_last_sec_ = -1;
         lv_screen_load(clock_screen_);
         UpdateClock();
     }
@@ -395,15 +688,69 @@ void HomeUI::UpdateClock() {
     struct tm tm_now;
     localtime_r(&now, &tm_now);
 
-    char time_buf[16];
-    strftime(time_buf, sizeof(time_buf), "%H:%M", &tm_now);
+    char time_buf[8];
+    snprintf(time_buf, sizeof(time_buf), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
     lv_label_set_text(clock_time_, time_buf);
 
     if (clock_date_ != nullptr) {
-        char date_buf[32];
-        strftime(date_buf, sizeof(date_buf), "%Y-%m-%d %a", &tm_now);
+        // Fixed English tables instead of strftime("%a %b"): the C locale would
+        // give "Fri Dec" and any other locale would fall outside the glyph set
+        // of montserrat_14 (the same trap that made the pomodoro "-" invisible).
+        static const char* const kWeekdays[7] = {"SUN", "MON", "TUE", "WED",
+                                                 "THU", "FRI", "SAT"};
+        static const char* const kMonths[12] = {"JAN", "FEB", "MAR", "APR",
+                                                "MAY", "JUN", "JUL", "AUG",
+                                                "SEP", "OCT", "NOV", "DEC"};
+        const int wd = (tm_now.tm_wday >= 0 && tm_now.tm_wday < 7) ? tm_now.tm_wday : 0;
+        const int mo = (tm_now.tm_mon >= 0 && tm_now.tm_mon < 12) ? tm_now.tm_mon : 0;
+        char date_buf[24];
+        snprintf(date_buf, sizeof(date_buf), "%s %02d %s", kWeekdays[wd],
+                 tm_now.tm_mday, kMonths[mo]);
         lv_label_set_text(clock_date_, date_buf);
     }
+
+    // The dot ring only needs touching while the face is on screen. Leaving the
+    // page resets the cached second, so coming back repaints the whole ring.
+    if (active_page_ != Page::kClock) {
+        clock_last_sec_ = -1;
+        return;
+    }
+    if (tm_now.tm_sec != clock_last_sec_) {
+        UpdateClockDots(tm_now.tm_sec);
+    }
+}
+
+// Repaints the second marks. A full repaint happens once per minute (and when
+// the face is shown); between those, one or two dots change, so a second costs
+// two tiny invalidated areas instead of a 240x240 redraw.
+void HomeUI::UpdateClockDots(int sec) {
+    if (clock_dots_[0] == nullptr) {
+        return;
+    }
+    const bool full = (clock_last_sec_ < 0) || (sec < clock_last_sec_);
+
+    auto paint = [this](int index, bool passed) {
+        lv_obj_t* dot = clock_dots_[index];
+        if (dot == nullptr) {
+            return;
+        }
+        const bool major = (index % 5) == 0;
+        const uint32_t color = passed
+                                   ? kClockDotPassedColor
+                                   : (major ? kClockDotMajorColor : kClockDotMinorColor);
+        lv_obj_set_style_bg_color(dot, lv_color_hex(color), 0);
+    };
+
+    if (full) {
+        for (int i = 0; i < kClockDotCount; ++i) {
+            paint(i, i <= sec);
+        }
+    } else {
+        for (int i = clock_last_sec_ + 1; i <= sec && i < kClockDotCount; ++i) {
+            paint(i, true);
+        }
+    }
+    clock_last_sec_ = sec;
 }
 
 void HomeUI::SetReturnHomeCallback(std::function<void()> cb) {
@@ -417,6 +764,19 @@ void HomeUI::ReturnHomeFromGesture() {
     ShowLauncherLocked();
 }
 
+// Back one level, the way a hardware back key would pop the stack:
+// settings -> pomodoro -> launcher. Leaving the settings page saves the
+// edited durations, matching what the "完成" button does -- otherwise a
+// gesture-back would silently discard the changes.
+void HomeUI::GoBackFromGesture() {
+    if (active_page_ == Page::kPomoSettings) {
+        SaveDurations();
+        ShowPomodoroLocked();
+        return;
+    }
+    ReturnHomeFromGesture();
+}
+
 void HomeUI::OnGlobalInput(lv_event_t* e) {
     lv_event_code_t code = lv_event_get_code(e);
     lv_indev_t* indev = lv_indev_active();
@@ -427,6 +787,8 @@ void HomeUI::OnGlobalInput(lv_event_t* e) {
     HomeUI& self = GetInstance();
     if (code == LV_EVENT_PRESSED) {
         self.HandleGlobalPress(p.x, p.y);
+    } else if (code == LV_EVENT_PRESSING) {
+        self.HandleGlobalMove(p.x, p.y);
     } else if (code == LV_EVENT_RELEASED) {
         self.HandleGlobalRelease(p.x, p.y);
     }
@@ -436,39 +798,128 @@ void HomeUI::HandleGlobalPress(int x, int y) {
     touch_down_x_ = x;
     touch_down_y_ = y;
     touch_down_valid_ = true;
+    if (active_page_ == Page::kWater) {
+        StirWater(x, y);
+    } else if (active_page_ == Page::kLauncher && launcher_view_ != nullptr) {
+        // LVGL scrolls the list itself; remember where it started so a release
+        // that scrolled can be told apart from a tap on a card.
+        launcher_scroll_base_ = lv_obj_get_scroll_y(launcher_view_);
+    }
+}
+
+void HomeUI::HandleGlobalMove(int x, int y) {
+    (void)x;
+    (void)y;
+    // Drag handling lives in LVGL: it owns the scroll gesture for the launcher
+    // and stirs the water through the canvas PRESSING callback.
 }
 
 void HomeUI::HandleGlobalRelease(int x, int y) {
     if (!touch_down_valid_) return;
     touch_down_valid_ = false;
 
-    // Swipe-to-return works on every level-2 page, including the AI chat
-    // screen whose child widgets swallow object-level events.
-    if (active_page_ != Page::kLauncher) {
-        const int dx = x - touch_down_x_;
-        const int dy = y - touch_down_y_;
-        if (dy <= -40 && dx > -80 && dx < 80) {
-            ReturnHomeFromGesture();
+    // A drag on the launcher scrolls the list and must never open a card.
+    if (active_page_ == Page::kLauncher && launcher_view_ != nullptr) {
+        const int delta = lv_obj_get_scroll_y(launcher_view_) - launcher_scroll_base_;
+        if (delta > 4 || delta < -4) {
             return;
         }
     }
 
+    // Bottom-edge swipe to go back. This works on every page above the
+    // launcher, including the AI chat screen whose child widgets swallow
+    // object-level events. Only gestures that begin inside the bottom strip
+    // count, so a drag that starts on a button or in the middle of the page
+    // keeps its normal meaning.
+    if (active_page_ != Page::kLauncher) {
+        const int dx = x - touch_down_x_;
+        const int dy = y - touch_down_y_;
+        const int adx = dx < 0 ? -dx : dx;
+        const bool from_bottom = touch_down_y_ >= LV_VER_RES - kSwipeReturnZoneH;
+        const bool upward = dy <= -kSwipeReturnRise;
+        const bool vertical = (-dy) >= kSwipeReturnSlopeN * adx;
+        if (kLogBackGesture) {
+            ESP_LOGI(TAG,
+                     "back-gesture: page=%d start=(%d,%d) end=(%d,%d) d=(%d,%d) "
+                     "from_bottom=%d upward=%d vertical=%d",
+                     static_cast<int>(active_page_), touch_down_x_, touch_down_y_, x, y, dx,
+                     dy, from_bottom, upward, vertical);
+        }
+        if (from_bottom && upward && vertical) {
+            GoBackFromGesture();
+            return;
+        }
+    }
+
+    // Double tap on the water canvas resets the puddle. Single taps and
+    // drags only stir the water through HandleGlobalPress/Move.
+    if (active_page_ == Page::kWater) {
+        const int dx = x - touch_down_x_;
+        const int dy = y - touch_down_y_;
+        if (dx * dx + dy * dy < 400) {
+            int64_t now = esp_timer_get_time();
+            if (water_last_tap_us_ != 0 &&
+                now - water_last_tap_us_ < 350 * 1000 &&
+                (x - water_tap_x_) * (x - water_tap_x_) +
+                    (y - water_tap_y_) * (y - water_tap_y_) < 900) {
+                ResetWater();
+                water_last_tap_us_ = 0;
+            } else {
+                water_last_tap_us_ = now;
+                water_tap_x_ = x;
+                water_tap_y_ = y;
+            }
+        }
+    }
+
     // Button clicks resolved by absolute coordinates, independent of LVGL
-    // object hit-testing. Only hotspots belonging to the visible page count.
-    // Each hotspot may enlarge its invisible hit area via expand_x/expand_y;
-    // if expanded areas overlap, pick the hotspot whose centre is nearest so
-    // adjacent buttons still behave predictably.
+    // object hit-testing.
+    int best = HitTestHotspot(x, y);
+    if (best >= 0) {
+        DispatchHotspot(hotspots_[best].action, hotspots_[best].data);
+    }
+}
+
+// Resolve which hotspot a touch point belongs to.
+//
+// Pass 1 -- the point is inside a hotspot's (expanded) rect. When expanded rects
+// overlap, the hotspot whose centre is nearest wins, so adjacent buttons stay
+// predictable.
+//
+// Pass 2 -- nothing was hit, but some hotspot is within kHotspotSlopPx. Taps are
+// dispatched on RELEASED, by which time the finger has rolled a few pixels away
+// from where it landed; and the settings page has controls whose rect ends 8px
+// from the panel edge. Without this pass a dead-on tap could resolve to nothing
+// at all, which is what "按不到" feels like. Distance is measured to the rect,
+// not to its centre, so corner-adjacent targets (完成 vs the first row's "+")
+// still separate cleanly.
+//
+// The launcher keeps exact-only matching: its cards are large targets and a
+// slop hit there would open the wrong app.
+int HomeUI::HitTestHotspot(int x, int y) {
+    const bool allow_slop = (active_page_ != Page::kLauncher);
     int best = -1;
     int64_t best_dist = 0;
+    int best_near = -1;
+    int64_t best_near_d2 = 0;
+
     for (int i = 0; i < hotspot_count_; ++i) {
         Hotspot& h = hotspots_[i];
         if (h.page != active_page_ || h.obj == nullptr) continue;
+        // Launcher cards can be scrolled partially (or fully) out of the
+        // viewport; a tap in the header band must not reach a card that has
+        // slid up underneath it.
+        if (h.page == Page::kLauncher &&
+            (y < kLauncherViewY || y >= kLauncherViewY + kLauncherViewH)) {
+            continue;
+        }
         lv_area_t area;
         lv_obj_get_coords(h.obj, &area);
         area.x1 -= h.expand_x;
         area.x2 += h.expand_x;
         area.y1 -= h.expand_y;
         area.y2 += h.expand_y;
+
         if (x >= area.x1 && x <= area.x2 && y >= area.y1 && y <= area.y2) {
             int cx = (area.x1 + area.x2) / 2;
             int cy = (area.y1 + area.y2) / 2;
@@ -478,11 +929,25 @@ void HomeUI::HandleGlobalRelease(int x, int y) {
                 best = i;
                 best_dist = dist;
             }
+            continue;
+        }
+
+        if (!allow_slop) continue;
+        int dx = 0;
+        int dy = 0;
+        if (x < area.x1) dx = area.x1 - x;
+        else if (x > area.x2) dx = x - area.x2;
+        if (y < area.y1) dy = area.y1 - y;
+        else if (y > area.y2) dy = y - area.y2;
+        int64_t d2 = static_cast<int64_t>(dx) * dx + static_cast<int64_t>(dy) * dy;
+        if (d2 > static_cast<int64_t>(kHotspotSlopPx) * kHotspotSlopPx) continue;
+        if (best_near < 0 || d2 < best_near_d2) {
+            best_near = i;
+            best_near_d2 = d2;
         }
     }
-    if (best >= 0) {
-        DispatchHotspot(hotspots_[best].action, hotspots_[best].data);
-    }
+
+    return best >= 0 ? best : best_near;
 }
 
 void HomeUI::RegisterHotspot(lv_obj_t* obj, int action, Page page, int data,
@@ -499,6 +964,18 @@ void HomeUI::RegisterHotspot(lv_obj_t* obj, int action, Page page, int data,
 
 void HomeUI::DispatchHotspot(int action, int data) {
     switch (action) {
+        case kActOpenAi:
+            ShowAiLocked();
+            break;
+        case kActOpenClock:
+            ShowClockLocked();
+            break;
+        case kActOpenPomo:
+            ShowPomodoroLocked();
+            break;
+        case kActOpenWater:
+            ShowWaterLocked();
+            break;
         case kActPomoSettings:
             ShowPomoSettingsLocked();
             break;
@@ -722,7 +1199,10 @@ void HomeUI::BuildPomoSettings() {
     lv_obj_set_style_border_width(done_btn, 0, 0);
     lv_obj_set_style_pad_all(done_btn, 0, 0);
     lv_obj_align(done_btn, LV_ALIGN_TOP_RIGHT, -14, 7);
-    RegisterHotspot(done_btn, kActPomoDone, Page::kPomoSettings, 0, 12, 14);
+    // Small vertical expansion only: a taller hit area here used to overlap the
+    // top of the first row's "+" and win the nearest-centre tie-break, so taps
+    // aimed at that button landed on 完成 and bounced back to the timer.
+    RegisterHotspot(done_btn, kActPomoDone, Page::kPomoSettings, 0, 12, 8);
     lv_obj_t* done_label = lv_label_create(done_btn);
     lv_label_set_text(done_label, "完成");
     lv_obj_set_style_text_font(done_label, &pomo_ui_12, 0);
@@ -765,41 +1245,41 @@ void HomeUI::BuildPomoSettings() {
         lv_obj_align(hint, LV_ALIGN_LEFT_MID, 10, 9);
         lv_obj_remove_flag(hint, LV_OBJ_FLAG_CLICKABLE);
 
-        // Minus button on the right; value label sits between minus and plus.
-        // user_data encodes field*2 (minus) or field*2+1 (plus).
+        // Row layout, left to right: name/hint, value, minus, plus.
+        //   value right edge 139, minus 145..181, plus 185..221 (card is
+        //   12..228). The old layout put the value label's right edge at 194,
+        //   i.e. under the plus button, which clipped the unit character.
+        //   user_data encodes field*2 (minus) or field*2+1 (plus).
+        const int step_inset = 6;
+
         lv_obj_t* minus = lv_btn_create(card);
-        lv_obj_set_size(minus, 40, 40);
-        lv_obj_set_style_radius(minus, 10, 0);
-        lv_obj_set_style_bg_color(minus, lv_color_hex(0xE8EEF6), 0);
-        lv_obj_set_style_border_width(minus, 0, 0);
+        lv_obj_set_size(minus, 36, 36);
+        lv_obj_set_style_radius(minus, 12, 0);
+        lv_obj_set_style_bg_color(minus, lv_color_hex(kStepBtnColor), 0);
+        lv_obj_set_style_border_width(minus, 1, 0);
+        lv_obj_set_style_border_color(minus, lv_color_hex(kStepBtnBorderColor), 0);
         lv_obj_set_style_pad_all(minus, 0, 0);
-        lv_obj_align(minus, LV_ALIGN_RIGHT_MID, -70, 0);
-        RegisterHotspot(minus, kActPomoStep, Page::kPomoSettings, rows[i].field * 2, 10, 9);
-        lv_obj_t* minus_label = lv_label_create(minus);
-        lv_label_set_text(minus_label, "-");
-        lv_obj_set_style_text_font(minus_label, &pomo_ui_12, 0);
-        lv_obj_set_style_text_color(minus_label, lv_color_hex(kTextColor), 0);
-        lv_obj_center(minus_label);
+        lv_obj_align(minus, LV_ALIGN_RIGHT_MID, -(step_inset + 36 + 4), 0);
+        RegisterHotspot(minus, kActPomoStep, Page::kPomoSettings, rows[i].field * 2, 10, 11);
+        CreateBar(minus, 14, 2, 0);
 
         pomo_setting_labels_[i] = lv_label_create(card);
         lv_obj_set_style_text_font(pomo_setting_labels_[i], &pomo_ui_12, 0);
         lv_obj_set_style_text_color(pomo_setting_labels_[i], lv_color_hex(kTextColor), 0);
-        lv_obj_align(pomo_setting_labels_[i], LV_ALIGN_RIGHT_MID, -34, 0);
+        lv_obj_align(pomo_setting_labels_[i], LV_ALIGN_RIGHT_MID, -88, 0);
         lv_obj_remove_flag(pomo_setting_labels_[i], LV_OBJ_FLAG_CLICKABLE);
 
         lv_obj_t* plus = lv_btn_create(card);
-        lv_obj_set_size(plus, 40, 40);
-        lv_obj_set_style_radius(plus, 10, 0);
-        lv_obj_set_style_bg_color(plus, lv_color_hex(0xE8EEF6), 0);
-        lv_obj_set_style_border_width(plus, 0, 0);
+        lv_obj_set_size(plus, 36, 36);
+        lv_obj_set_style_radius(plus, 12, 0);
+        lv_obj_set_style_bg_color(plus, lv_color_hex(kStepBtnColor), 0);
+        lv_obj_set_style_border_width(plus, 1, 0);
+        lv_obj_set_style_border_color(plus, lv_color_hex(kStepBtnBorderColor), 0);
         lv_obj_set_style_pad_all(plus, 0, 0);
-        lv_obj_align(plus, LV_ALIGN_RIGHT_MID, -6, 0);
-        RegisterHotspot(plus, kActPomoStep, Page::kPomoSettings, rows[i].field * 2 + 1, 10, 9);
-        lv_obj_t* plus_label = lv_label_create(plus);
-        lv_label_set_text(plus_label, "+");
-        lv_obj_set_style_text_font(plus_label, &pomo_ui_12, 0);
-        lv_obj_set_style_text_color(plus_label, lv_color_hex(kTextColor), 0);
-        lv_obj_center(plus_label);
+        lv_obj_align(plus, LV_ALIGN_RIGHT_MID, -step_inset, 0);
+        RegisterHotspot(plus, kActPomoStep, Page::kPomoSettings, rows[i].field * 2 + 1, 10, 11);
+        CreateBar(plus, 14, 2, 0);
+        CreateBar(plus, 2, 14, 0);
 
         lv_obj_move_foreground(plus);
         lv_obj_move_foreground(minus);
@@ -1047,4 +1527,779 @@ void HomeUI::OnPomoTimer(void* arg) {
         return;
     }
     self->OnPomodoroTick();
+}
+
+// ======================= Liquid water =======================
+
+void HomeUI::BuildWater() {
+    const int cells = kWaterGrid * kWaterGrid;
+    const size_t px_bytes =
+        static_cast<size_t>(kWaterCanvasSize) * kWaterCanvasSize * 2;
+    water_buf_ = heap_caps_malloc(px_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    // Two 60x60 float fields: the ring rasterisation and its blur partner. They
+    // are read several times per frame, so they live in internal SRAM.
+    water_mask_ = static_cast<float*>(heap_caps_malloc(
+        cells * sizeof(float), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    water_mask_tmp_ = static_cast<float*>(heap_caps_malloc(
+        cells * sizeof(float), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    // One byte of coverage per canvas pixel. Written and read once per frame,
+    // so PSRAM is good enough and it keeps internal SRAM free.
+    water_cov_ = static_cast<uint8_t*>(
+        heap_caps_malloc(px_bytes / 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (water_buf_ == nullptr || water_mask_ == nullptr ||
+        water_mask_tmp_ == nullptr || water_cov_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to allocate water buffers");
+        return;
+    }
+    memset(water_buf_, 0xFF, px_bytes);
+    memset(water_mask_, 0, cells * sizeof(float));
+    memset(water_mask_tmp_, 0, cells * sizeof(float));
+    memset(water_cov_, 0, px_bytes / 2);
+
+    // Colour tables. Memo: the three channels are kept apart as bytes so the
+    // per-pixel path is a table lookup plus integer adds -- unpacking RGB565 and
+    // repacking it for every pixel was measurably slower.
+    water_bg_ = lv_color_to_u16(lv_color_hex(kCardColor));
+    water_bg_r_ = static_cast<uint8_t>((water_bg_ >> 11) & 0x1F);
+    water_bg_g_ = static_cast<uint8_t>((water_bg_ >> 5) & 0x3F);
+    water_bg_b_ = static_cast<uint8_t>(water_bg_ & 0x1F);
+    for (int i = 0; i < 256; ++i) {
+        const float t = static_cast<float>(i) / 255.0f;
+        // t is distance-from-edge normalised by kWaterDepthFull: 0 at the
+        // outline, 1 once the body is "deep". Dark enough to hold contrast on
+        // the white card, which the old pale-lagoon palette did not.
+        float k = t * t * (3.0f - 2.0f * t);
+        // A dark contour, not a bright one: the brighter outline this palette
+        // used to have left a white crescent wherever it met the drop shadow.
+        // The body is deliberately pale and only lightly tinted, because a thin
+        // film of water is translucent -- what the eye reads as "water" is the
+        // white card showing through plus the darker meniscus at the rim. The
+        // previous mid-saturated body (74,170,226) was a flat opaque fill and
+        // read as blue paint rather than liquid.
+        water_rlut_[i] = static_cast<uint8_t>(46.0f + (192.0f - 46.0f) * k);
+        water_glut_[i] = static_cast<uint8_t>(122.0f + (221.0f - 122.0f) * k);
+        water_blut_[i] = static_cast<uint8_t>(174.0f + (238.0f - 174.0f) * k);
+    }
+
+    water_screen_ = CreateScreen();
+    lv_obj_set_style_text_font(water_screen_, &font_noto_sans_basic_20_4, 0);
+
+    lv_obj_t* title = lv_label_create(water_screen_);
+    lv_label_set_text(title, "Water");
+    lv_obj_set_style_text_font(title, &font_noto_sans_basic_20_4, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(kTextColor), 0);
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 20, 8);
+
+    lv_obj_t* hint = lv_label_create(water_screen_);
+    lv_label_set_text(hint, "Tilt to flow  /  2 taps reset");
+    lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(kSubtleColor), 0);
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -2);
+    lv_obj_remove_flag(hint, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t* frame = lv_obj_create(water_screen_);
+    lv_obj_set_size(frame, kWaterCanvasSize + 8, kWaterCanvasSize + 8);
+    lv_obj_set_style_radius(frame, 12, 0);
+    lv_obj_set_style_bg_color(frame, lv_color_hex(kCardColor), 0);
+    lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(frame, 1, 0);
+    lv_obj_set_style_border_color(frame, lv_color_hex(kCardBorderColor), 0);
+    lv_obj_set_style_pad_all(frame, 0, 0);
+    lv_obj_align(frame, LV_ALIGN_TOP_MID, 0, kWaterCanvasY - 4);
+    lv_obj_remove_flag(frame, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
+
+    water_canvas_ = lv_canvas_create(water_screen_);
+    lv_obj_set_size(water_canvas_, kWaterCanvasSize, kWaterCanvasSize);
+    lv_canvas_set_buffer(water_canvas_, water_buf_, kWaterCanvasSize,
+                         kWaterCanvasSize, LV_COLOR_FORMAT_RGB565);
+    lv_obj_align(water_canvas_, LV_ALIGN_TOP_MID, 0, kWaterCanvasY);
+    lv_obj_remove_flag(water_canvas_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(water_canvas_, LV_OBJ_FLAG_SCROLLABLE);
+    // NOTE: do NOT read lv_obj_get_coords() here. LVGL resolves positions
+    // lazily during the first refresh, so a freshly built object still reports
+    // (0,0). RenderWater refreshes water_ox_/water_oy_ under the display lock
+    // every frame instead.
+
+    AddSwipeUpLayer(water_screen_, kHintColorLight);
+    ResetWater();
+    RenderWater();
+}
+
+void HomeUI::ResetWater() {
+    memset(water_mask_, 0, kWaterGrid * kWaterGrid * sizeof(float));
+    memset(water_mask_tmp_, 0, kWaterGrid * kWaterGrid * sizeof(float));
+    const float r = sqrtf(kWaterArea / 3.14159265f);
+    water_ring_r0_ = r;
+    water_ring_l0_ = 2.0f * 3.14159265f * r / static_cast<float>(kWaterRingPoints);
+    const float cx = kWaterGrid * 0.5f;
+    const float cy = kWaterGrid * 0.70f;
+    for (int k = 0; k < kWaterRingPoints; ++k) {
+        const float a = 2.0f * 3.14159265f * static_cast<float>(k) /
+                        static_cast<float>(kWaterRingPoints);
+        water_ring_x_[k] = cx + r * cosf(a);
+        water_ring_y_[k] = cy + r * sinf(a);
+        water_ring_vx_[k] = 0.0f;
+        water_ring_vy_[k] = 0.0f;
+    }
+    water_gx_ = 0.0f;
+    water_gy_ = 0.0f;
+    // Deliberately NOT resetting water_prev_valid_: the previous frame's box is
+    // still on screen, and the normal "current union previous" rule repaints the
+    // old puddle together with the new one. Forcing water_full_redraw_ here used
+    // to blit the whole 160x160 canvas on every double tap, which cost a visible
+    // 300ms stall (6.7fps in the probe log).
+    if (water_canvas_ != nullptr) {
+        RenderWater();
+    }
+}
+
+void HomeUI::StirWater(int x, int y) {
+    if (water_canvas_ == nullptr) {
+        return;
+    }
+    lv_area_t coords;
+    lv_obj_get_coords(water_canvas_, &coords);
+    const float sx = static_cast<float>(x - coords.x1);
+    const float sy = static_cast<float>(y - coords.y1);
+    if (sx < -8.0f || sy < -8.0f || sx > kWaterCanvasSize + 8.0f ||
+        sy > kWaterCanvasSize + 8.0f) {
+        return;
+    }
+    const float gx = sx * kWaterGrid / static_cast<float>(kWaterCanvasSize);
+    const float gy = sy * kWaterGrid / static_cast<float>(kWaterCanvasSize);
+    // Push the nearest boundary points outward: the ring takes the hit, the
+    // pressure term turns the local dent into a wobble that travels around.
+    for (int k = 0; k < kWaterRingPoints; ++k) {
+        const float dx = water_ring_x_[k] - gx;
+        const float dy = water_ring_y_[k] - gy;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 < 90.0f) {
+            const float f = 1.0f - d2 / 90.0f;
+            water_ring_vx_[k] += dx * f * 5.0f;
+            water_ring_vy_[k] += dy * f * 5.0f;
+        }
+    }
+}
+
+void HomeUI::StepWater(float dt) {
+    if (water_mask_ == nullptr) {
+        return;
+    }
+    const int m = kWaterRingPoints;
+
+    // Enclosed area by the shoelace formula.
+    float a2 = 0.0f;
+    for (int k = 0; k < m; ++k) {
+        const int n = (k + 1) % m;
+        a2 += water_ring_x_[k] * water_ring_y_[n] - water_ring_x_[n] * water_ring_y_[k];
+    }
+    float area = fabsf(a2) * 0.5f;
+    // A ring folded over itself would report a tiny area and then be blown apart
+    // by the pressure term; clamp it instead.
+    if (area < 0.5f * kWaterArea) {
+        area = 0.5f * kWaterArea;
+    } else if (area > 1.6f * kWaterArea) {
+        area = 1.6f * kWaterArea;
+    }
+    const float press =
+        kWaterPressK * (kWaterArea - area) / kWaterArea * water_ring_r0_;
+
+    float fx[kWaterRingPoints];
+    float fy[kWaterRingPoints];
+    for (int k = 0; k < m; ++k) {
+        const int kp = (k + 1) % m;
+        const int km = (k + m - 1) % m;
+        float sx = 0.0f;
+        float sy = 0.0f;
+
+        // Perimeter springs to both neighbours.
+        for (int pass = 0; pass < 2; ++pass) {
+            const int j = (pass == 0) ? kp : km;
+            const float dx = water_ring_x_[j] - water_ring_x_[k];
+            const float dy = water_ring_y_[j] - water_ring_y_[k];
+            const float d = sqrtf(dx * dx + dy * dy) + 1e-4f;
+            const float f = kWaterEdgeK * (d - water_ring_l0_) / d;
+            sx += f * dx;
+            sy += f * dy;
+        }
+        // Bending: pull toward the neighbour midpoint so the outline stays round
+        // instead of turning into a polygon with sharp corners.
+        sx += kWaterBendK * (0.5f * (water_ring_x_[kp] + water_ring_x_[km]) -
+                             water_ring_x_[k]);
+        sy += kWaterBendK * (0.5f * (water_ring_y_[kp] + water_ring_y_[km]) -
+                             water_ring_y_[k]);
+
+        // Outward normal of the local tangent, for the pressure.
+        const float tx = water_ring_x_[kp] - water_ring_x_[km];
+        const float ty = water_ring_y_[kp] - water_ring_y_[km];
+        const float tl = sqrtf(tx * tx + ty * ty) + 1e-4f;
+        sx += press * (ty / tl);
+        sy += press * (-tx / tl);
+
+        sx += kWaterGravAcc * water_gx_;
+        sy += kWaterGravAcc * water_gy_;
+        fx[k] = sx;
+        fy[k] = sy;
+    }
+
+    for (int k = 0; k < m; ++k) {
+        float vx = (water_ring_vx_[k] + fx[k] * dt) * kWaterDamp;
+        float vy = (water_ring_vy_[k] + fy[k] * dt) * kWaterDamp;
+        const float v2 = vx * vx + vy * vy;
+        if (v2 > kWaterVmax * kWaterVmax) {
+            const float s = kWaterVmax / sqrtf(v2);
+            vx *= s;
+            vy *= s;
+        }
+        water_ring_vx_[k] = vx;
+        water_ring_vy_[k] = vy;
+        float px = water_ring_x_[k] + vx * dt;
+        float py = water_ring_y_[k] + vy * dt;
+        if (px < 0.0f) {
+            px = 0.0f;
+            water_ring_vx_[k] = -vx * kWaterBounce;
+        } else if (px > kWaterGrid - 1.0f) {
+            px = kWaterGrid - 1.0f;
+            water_ring_vx_[k] = -vx * kWaterBounce;
+        }
+        if (py < 0.0f) {
+            py = 0.0f;
+            water_ring_vy_[k] = -vy * kWaterBounce;
+        } else if (py > kWaterGrid - 1.0f) {
+            py = kWaterGrid - 1.0f;
+            water_ring_vy_[k] = -vy * kWaterBounce;
+        }
+        water_ring_x_[k] = px;
+        water_ring_y_[k] = py;
+    }
+}
+
+void HomeUI::RenderWater() {
+    if (water_buf_ == nullptr || water_mask_ == nullptr ||
+        water_mask_tmp_ == nullptr || water_cov_ == nullptr ||
+        water_canvas_ == nullptr) {
+        return;
+    }
+    const int n = kWaterGrid;
+
+    const int S = kWaterCanvasSize;
+    uint8_t* cov = water_cov_;
+    const float up = static_cast<float>(S) / static_cast<float>(n);
+
+    // 1. Smooth outline. The physics ring is a 26-gon: at rest a chord sags
+    //    0.26px and nobody can see it, but a stretched puddle concentrates
+    //    curvature on a few spans and the chords start to read as facets. One
+    //    centripetal Catmull-Rom point per span doubles the outline for ~26
+    //    evaluations a frame. Centripetal (alpha 0.5) rather than uniform:
+    //    uniform parameterisation overshoots into loops on unevenly spaced
+    //    points, and a loop makes the scanline crossing count odd -- which
+    //    shows up as a hole in the fill.
+    int m = 0;
+    for (int k = 0; k < kWaterRingPoints; ++k) {
+        const int k0 = (k + kWaterRingPoints - 1) % kWaterRingPoints;
+        const int k1 = (k + 1) % kWaterRingPoints;
+        const int k2 = (k + 2) % kWaterRingPoints;
+        const float x0 = water_ring_x_[k0];
+        const float y0 = water_ring_y_[k0];
+        const float x1 = water_ring_x_[k];
+        const float y1 = water_ring_y_[k];
+        const float x2 = water_ring_x_[k1];
+        const float y2 = water_ring_y_[k1];
+        const float x3 = water_ring_x_[k2];
+        const float y3 = water_ring_y_[k2];
+        water_out_x_[m] = x1 * up;
+        water_out_y_[m] = y1 * up;
+        ++m;
+
+        // Barry-Goldman evaluation at the midpoint of span [P1,P2]. The knots
+        // are the square root of the chord length, which is what makes the
+        // parameterisation centripetal.
+        const float t1 = sqrtf(sqrtf((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0) +
+                                     1e-4f));
+        const float t2 = t1 + sqrtf(sqrtf((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1) +
+                                          1e-4f));
+        const float t3 = t2 + sqrtf(sqrtf((x2 - x3) * (x2 - x3) + (y2 - y3) * (y2 - y3) +
+                                          1e-4f));
+        const float t = 0.5f * (t1 + t2);
+        const float a10 = (t1 - t) / t1;
+        const float a20 = (t2 - t) / t2;
+        const float a21 = (t2 - t) / (t2 - t1);
+        const float a31 = (t3 - t) / (t3 - t1);
+        const float ax1 = a10 * x0 + (1.0f - a10) * x1;
+        const float ay1 = a10 * y0 + (1.0f - a10) * y1;
+        const float ax2 = a21 * x1 + (1.0f - a21) * x2;
+        const float ay2 = a21 * y1 + (1.0f - a21) * y2;
+        const float ax3 = a31 * x2 + (1.0f - a31) * x3;
+        const float ay3 = a31 * y2 + (1.0f - a31) * y3;
+        const float bx1 = a20 * ax1 + (1.0f - a20) * ax2;
+        const float by1 = a20 * ay1 + (1.0f - a20) * ay2;
+        const float bx2 = a31 * ax2 + (1.0f - a31) * ax3;
+        const float by2 = a31 * ay2 + (1.0f - a31) * ay3;
+        water_out_x_[m] = (a21 * bx1 + (1.0f - a21) * bx2) * up;
+        water_out_y_[m] = (a21 * by1 + (1.0f - a21) * by2) * up;
+        ++m;
+    }
+
+    // 2. Bounding box of the outline, in canvas pixels.
+    float mnx = 1e9f;
+    float mny = 1e9f;
+    float mxx = -1e9f;
+    float mxy = -1e9f;
+    for (int i = 0; i < m; ++i) {
+        const float x = water_out_x_[i];
+        const float y = water_out_y_[i];
+        if (x < mnx) mnx = x;
+        if (x > mxx) mxx = x;
+        if (y < mny) mny = y;
+        if (y > mxy) mxy = y;
+    }
+    int px0 = static_cast<int>(floorf(mnx)) - kWaterDirtyPad;
+    int py0 = static_cast<int>(floorf(mny)) - kWaterDirtyPad;
+    int px1 = static_cast<int>(ceilf(mxx)) + kWaterDirtyPad;
+    int py1 = static_cast<int>(ceilf(mxy)) + kWaterDirtyPad;
+    if (water_full_redraw_) {
+        water_full_redraw_ = false;
+        px0 = 0;
+        py0 = 0;
+        px1 = S - 1;
+        py1 = S - 1;
+    }
+    if (px0 < 0) px0 = 0;
+    if (py0 < 0) py0 = 0;
+    if (px1 > S - 1) px1 = S - 1;
+    if (py1 > S - 1) py1 = S - 1;
+
+    // Damage = this frame's box united with the previous frame's, so the pixels
+    // the water just left are restored to background -- otherwise a trail stays
+    // behind. The STORED box must stay the current one: folding the union back
+    // into it turns the rect into a ratchet that can only grow, and after the
+    // first full redraw it stayed pinned to the whole canvas (21ms/frame, and
+    // the lower half flickered because a 51KB blit outran the panel flush).
+    int dx0 = px0;
+    int dy0 = py0;
+    int dx1 = px1;
+    int dy1 = py1;
+    if (water_prev_valid_) {
+        if (dx0 > water_prev_x0_) dx0 = water_prev_x0_;
+        if (dy0 > water_prev_y0_) dy0 = water_prev_y0_;
+        if (dx1 < water_prev_x1_) dx1 = water_prev_x1_;
+        if (dy1 < water_prev_y1_) dy1 = water_prev_y1_;
+    }
+    water_prev_x0_ = px0;
+    water_prev_y0_ = py0;
+    water_prev_x1_ = px1;
+    water_prev_y1_ = py1;
+    water_prev_valid_ = true;
+
+    // 3. Clear coverage slightly wider than the damage rect: the shadow pass
+    //    samples it at (-2,-3), so the outermost damage pixels must read a
+    //    cleared value instead of last frame's water.
+    int cx0 = dx0 - kWaterClearPad;
+    int cy0 = dy0 - kWaterClearPad;
+    int cx1 = dx1 + kWaterClearPad;
+    int cy1 = dy1 + kWaterClearPad;
+    if (cx0 < 0) cx0 = 0;
+    if (cy0 < 0) cy0 = 0;
+    if (cx1 > S - 1) cx1 = S - 1;
+    if (cy1 > S - 1) cy1 = S - 1;
+    for (int y = cy0; y <= cy1; ++y) {
+        memset(cov + y * S + cx0, 0, static_cast<size_t>(cx1 - cx0 + 1));
+    }
+
+    uint16_t* pixels = static_cast<uint16_t*>(water_buf_);
+    for (int py = dy0; py <= dy1; ++py) {
+        uint16_t* out = pixels + py * S;
+        for (int px = dx0; px <= dx1; ++px) {
+            out[px] = water_bg_;
+        }
+    }
+
+    // 4. Rasterise the outline keeping the span ends as floats, so a pixel that
+    //    straddles the outline gets its true share of coverage. This replaces
+    //    the old "binary fill + two blurs + 4.55x alpha ramp" chain: the edge
+    //    goes from about 7px of fog to 1px of antialiasing.
+    for (int py = py0; py <= py1; ++py) {
+        const float yc = static_cast<float>(py) + 0.5f;
+        int count = 0;
+        int8_t dirs[kWaterRingPoints * 2 + 2];
+        for (int k = 0; k < m; ++k) {
+            const int k1 = (k + 1) % m;
+            const float y0 = water_out_y_[k];
+            const float y1 = water_out_y_[k1];
+            if ((y0 <= yc && yc < y1) || (y1 <= yc && yc < y0)) {
+                const float tt = (yc - y0) / (y1 - y0);
+                water_xs_[count] =
+                    water_out_x_[k] + tt * (water_out_x_[k1] - water_out_x_[k]);
+                // Keep the crossing direction: a folded outline reverses the
+                // winding number, which is what lets the fill distinguish a
+                // fold from a genuine hole.
+                dirs[count] = (y1 > y0) ? 1 : -1;
+                ++count;
+            }
+        }
+        for (int i = 1; i < count; ++i) {
+            const float v = water_xs_[i];
+            const int8_t dv = dirs[i];
+            int j = i - 1;
+            while (j >= 0 && water_xs_[j] > v) {
+                water_xs_[j + 1] = water_xs_[j];
+                dirs[j + 1] = dirs[j];
+                --j;
+            }
+            water_xs_[j + 1] = v;
+            dirs[j + 1] = dv;
+        }
+        uint8_t* crow = cov + py * S;
+        // Nonzero winding, not even-odd. Driven into a corner the ring folds
+        // over itself; even-odd counts the overlap as "outside" and the fold
+        // becomes a white wedge cutting into the water -- the "sphere with air
+        // trapped inside" the user reported. Summing signed crossings keeps
+        // folded-over area filled, so the puddle reads as one solid pool.
+        int wind = 0;
+        for (int i = 0; i + 1 < count; ++i) {
+            wind += dirs[i];
+            if (wind == 0) {
+                continue;
+            }
+            const float xl = water_xs_[i];
+            const float xr = water_xs_[i + 1];
+            if (xr <= xl) {
+                continue;
+            }
+            int a = static_cast<int>(floorf(xl));
+            if (a < 0) a = 0;
+            int b = static_cast<int>(ceilf(xr)) - 1;
+            if (b > S - 1) b = S - 1;
+            for (int x = a; x <= b; ++x) {
+                const float xf = static_cast<float>(x);
+                const float lo = (xl > xf) ? (xl - xf) : 0.0f;
+                const float hi = (xr < xf + 1.0f) ? (xr - xf) : 1.0f;
+                float c = hi - lo;
+                if (c <= 0.0f) {
+                    continue;
+                }
+                if (c > 1.0f) c = 1.0f;
+                const uint8_t v = static_cast<uint8_t>(c * 255.0f + 0.5f);
+                if (v > crow[x]) crow[x] = v;
+            }
+        }
+    }
+
+    // 5. Thickness. The old code reused the blurred coverage as thickness, so
+    //    the body colour faded across the whole interior. A chamfer (3-4)
+    //    distance transform on the 60x60 grid answers "how many cells from the
+    //    edge am I" instead: only the last couple of cells vary, so the interior
+    //    becomes flat colour and the meniscus a thin line. Two passes over 3600
+    //    cells -- cheaper than one of the two blur passes it replaces.
+    for (int y = 0; y < n; ++y) {
+        const int sy = static_cast<int>((static_cast<float>(y) + 0.5f) * up);
+        const uint8_t* row = cov + sy * S;
+        for (int x = 0; x < n; ++x) {
+            const int sx = static_cast<int>((static_cast<float>(x) + 0.5f) * up);
+            water_mask_tmp_[y * n + x] = (row[sx] > 127) ? 1.0f : 0.0f;
+        }
+    }
+    constexpr float kFar = 1000.0f;
+    // Seeds are the NON-water cells. The passes then grow inward, so an inside
+    // cell ends up holding its distance to the outline. Seeding the inside
+    // instead (the obvious-looking way round) makes every interior cell 0 and
+    // the colour gradient collapses onto the edge colour.
+    for (int i = 0; i < n * n; ++i) {
+        water_mask_[i] = (water_mask_tmp_[i] > 0.5f) ? kFar : 0.0f;
+    }
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const int i = y * n + x;
+            float d = water_mask_[i];
+            if (d == 0.0f) {
+                continue;
+            }
+            if (y > 0) {
+                const float* r = water_mask_ + (y - 1) * n;
+                if (r[x] + 3.0f < d) d = r[x] + 3.0f;
+                if (x > 0 && r[x - 1] + 4.0f < d) d = r[x - 1] + 4.0f;
+                if (x < n - 1 && r[x + 1] + 4.0f < d) d = r[x + 1] + 4.0f;
+            }
+            if (x > 0 && water_mask_[i - 1] + 3.0f < d) {
+                d = water_mask_[i - 1] + 3.0f;
+            }
+            water_mask_[i] = d;
+        }
+    }
+    for (int y = n - 1; y >= 0; --y) {
+        for (int x = n - 1; x >= 0; --x) {
+            const int i = y * n + x;
+            float d = water_mask_[i];
+            if (d == 0.0f) {
+                continue;
+            }
+            if (y < n - 1) {
+                const float* r = water_mask_ + (y + 1) * n;
+                if (r[x] + 3.0f < d) d = r[x] + 3.0f;
+                if (x > 0 && r[x - 1] + 4.0f < d) d = r[x - 1] + 4.0f;
+                if (x < n - 1 && r[x + 1] + 4.0f < d) d = r[x + 1] + 4.0f;
+            }
+            if (x < n - 1 && water_mask_[i + 1] + 3.0f < d) {
+                d = water_mask_[i + 1] + 3.0f;
+            }
+            water_mask_[i] = d;
+        }
+    }
+
+    // 6. Shading. Coverage answers "is there water here", the distance field
+    //    answers "how deep", and the palette alone answers "what colour". The
+    //    old pipeline drove all of that from one blurred value, so the body
+    //    faded across the whole interior and a round specular disc made a flat
+    //    film read as a shaded ball. There is deliberately no interior gradient
+    //    here: a broad highlight sweeping across the body is the single strongest
+    //    "sphere" cue, so the only lighting is the contour pair.
+    const float down = static_cast<float>(n) / static_cast<float>(S);
+
+    for (int py = dy0; py <= dy1; ++py) {
+        const float gy = (static_cast<float>(py) + 0.5f) * down;
+        int gyi = static_cast<int>(gy);
+        if (gyi > n - 2) gyi = n - 2;
+        if (gyi < 0) gyi = 0;
+        const float fy = gy - gyi;
+        const float* rowA = water_mask_ + gyi * n;
+        const float* rowB = rowA + n;
+        const uint8_t* covrow = water_cov_ + py * S;
+        const uint8_t* shrow =
+            (py >= kWaterShadowDY) ? (water_cov_ + (py - kWaterShadowDY) * S) : nullptr;
+        uint16_t* out = pixels + py * S;
+        for (int px = dx0; px <= dx1; ++px) {
+            const uint8_t a = covrow[px];
+            if (a == 0) {
+                // Outside the puddle: nothing but the drop shadow. The dirty box
+                // was cleared to background already, so pixels with no shadow
+                // need no write at all -- a third of the box takes this path.
+                const int sxq = px - kWaterShadowDX;
+                if (shrow != nullptr && sxq >= 0) {
+                    const uint8_t s = shrow[sxq];
+                    if (s != 0) {
+                        const float f = 1.0f -
+                                        (static_cast<float>(s) * (1.0f / 255.0f)) *
+                                            kWaterShadowStrength;
+                        const int sr = static_cast<int>(water_bg_r_ * f + 0.5f);
+                        const int sg = static_cast<int>(water_bg_g_ * f + 0.5f);
+                        const int sb = static_cast<int>(water_bg_b_ * f + 0.5f);
+                        out[px] = static_cast<uint16_t>((sr << 11) | (sg << 5) | sb);
+                    }
+                }
+                continue;
+            }
+            const float gx = (static_cast<float>(px) + 0.5f) * down;
+            int gxi = static_cast<int>(gx);
+            if (gxi > n - 2) gxi = n - 2;
+            if (gxi < 0) gxi = 0;
+            const float fx = gx - gxi;
+            const float dA = rowA[gxi] + (rowA[gxi + 1] - rowA[gxi]) * fx;
+            const float dB = rowB[gxi] + (rowB[gxi + 1] - rowB[gxi]) * fx;
+            // The chamfer stores 3 units per cell, so /3 yields cells.
+            const float dcell = (dA + (dB - dA) * fy) * (1.0f / 3.0f);
+            const float depth = dcell * (1.0f / kWaterDepthFull);
+            float idxf = depth * 255.0f;
+            if (idxf > 255.0f) idxf = 255.0f;
+            if (idxf < 0.0f) idxf = 0.0f;
+            const int idx = static_cast<int>(idxf);
+            int r = water_rlut_[idx];
+            int g = water_glut_[idx];
+            int b = water_blut_[idx];
+
+            // Contour pair: the palette already darkens toward the outline, and
+            // this adds the thin bright line one cell inside it.
+            const float glint = 1.0f - fabsf(dcell - kWaterGlintAt) / kWaterGlintWidth;
+            if (glint > 0.0f) {
+                const float gw = glint * glint * kWaterGlintAmp;
+                r += static_cast<int>(gw * 0.55f);
+                g += static_cast<int>(gw * 0.90f);
+                b += static_cast<int>(gw);
+            }
+
+            // Composite the 8-bit colour onto the card, weighted by coverage.
+            // Coverage is 1 across the interior, so the edge is the only place
+            // where the background shows through.
+            const float af = static_cast<float>(a) * (1.0f / 255.0f);
+            r = static_cast<int>(water_bg_r_ + (r * 0.125f - water_bg_r_) * af);
+            g = static_cast<int>(water_bg_g_ + (g * 0.25f - water_bg_g_) * af);
+            b = static_cast<int>(water_bg_b_ + (b * 0.125f - water_bg_b_) * af);
+            if (r < 0) r = 0;
+            if (r > 31) r = 31;
+            if (g < 0) g = 0;
+            if (g > 63) g = 63;
+            if (b < 0) b = 0;
+            if (b > 31) b = 31;
+            out[px] = static_cast<uint16_t>((r << 11) | (g << 5) | b);
+        }
+    }
+
+    DisplayLockGuard lock(display_);
+    if (lock) {
+        // lv_obj_invalidate_area() takes SCREEN coordinates: internally it
+        // intersects the rect with obj->coords (also absolute) and hands the
+        // result straight to the display. Passing the canvas-local box here
+        // made the rect intersect the canvas as if it sat at (0,0), so only
+        // the top-left 120x104 strip of the canvas was ever repainted and the
+        // water froze the moment it moved out of that strip.
+        lv_area_t obj_coords;
+        lv_obj_get_coords(water_canvas_, &obj_coords);
+        water_ox_ = obj_coords.x1;
+        water_oy_ = obj_coords.y1;
+        // LVGL resolves geometry lazily, so the canvas still reports a
+        // degenerate rect while BuildWater() draws its first frame. There is
+        // nothing to invalidate yet -- ask for a full repaint instead, which
+        // the next frame after lv_screen_load() turns into a whole-canvas blit.
+        if (obj_coords.x2 <= obj_coords.x1 || obj_coords.y2 <= obj_coords.y1) {
+            water_full_redraw_ = true;
+            water_prev_valid_ = false;
+            return;
+        }
+        lv_area_t area;
+        area.x1 = static_cast<lv_coord_t>(obj_coords.x1 + dx0);
+        area.y1 = static_cast<lv_coord_t>(obj_coords.y1 + dy0);
+        area.x2 = static_cast<lv_coord_t>(obj_coords.x1 + dx1);
+        area.y2 = static_cast<lv_coord_t>(obj_coords.y1 + dy1);
+        lv_obj_invalidate_area(water_canvas_, &area);
+    }
+}
+
+void HomeUI::ShowWaterLocked() {
+    active_page_ = Page::kWater;
+    if (on_wake_) {
+        on_wake_();
+    }
+    if (water_screen_ != nullptr) {
+        lv_screen_load(water_screen_);
+        water_full_redraw_ = true;
+        water_visible_ = true;
+    }
+}
+
+void HomeUI::OnWaterClicked(lv_event_t*) {
+    HomeUI::GetInstance().ShowWaterLocked();
+}
+
+void HomeUI::OnWaterTouchCb(lv_event_t*) {
+    lv_indev_t* indev = lv_indev_active();
+    if (indev == nullptr) {
+        return;
+    }
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    HomeUI::GetInstance().StirWater(p.x, p.y);
+}
+
+// Dedicated frame loop. Running this in a task instead of an esp_timer callback
+// keeps the simulation off the shared timer task, lets render and SPI transfer
+// overlap (the pixels are written outside the LVGL lock), and paces itself from
+// real elapsed time so a slow frame cannot make the water run in slow motion.
+void HomeUI::WaterTask(void* arg) {
+    auto* self = static_cast<HomeUI*>(arg);
+    static float last_ax = 0.0f;  // raw sensor, reported by the probe
+    static float last_ay = 0.0f;
+    static float last_az = 0.0f;
+    constexpr int64_t kFrameUs = 1000000 / kWaterFps;
+    int64_t next_us = esp_timer_get_time();
+
+    while (true) {
+        if (!self->water_visible_ || self->active_page_ != Page::kWater) {
+            self->water_last_frame_us_ = 0;
+            vTaskDelay(pdMS_TO_TICKS(50));
+            next_us = esp_timer_get_time();
+            continue;
+        }
+
+        const int64_t now = esp_timer_get_time();
+        float dt = (self->water_last_frame_us_ != 0)
+                       ? static_cast<float>(now - self->water_last_frame_us_) * 1e-6f
+                       : 1.0f / kWaterFps;
+        dt = std::clamp(dt, 0.004f, 0.05f);
+        self->water_last_frame_us_ = now;
+
+        const int64_t t_accel0 = esp_timer_get_time();
+        float ax = 0.0f;
+        float ay = 0.0f;
+        float az = 0.0f;
+        if (Board::GetInstance().ReadAccelerometer(ax, ay, az)) {
+            last_ax = ax;
+            last_ay = ay;
+            last_az = az;
+            const float mag = sqrtf(ax * ax + ay * ay + az * az);
+            if (mag > 1.0f) {
+                // Bias-corrected and normalised by the full magnitude, so gx/gy
+                // are sin(tilt) along each screen axis: a 30 degree tilt reads
+                // 0.5 no matter how the board is held.
+                float tx = kWaterAxisXSign * (ax - kWaterBiasX) / mag;
+                float ty = kWaterAxisYSign * (ay - kWaterBiasY) / mag;
+                if (fabsf(tx) < kWaterDeadzone) {
+                    tx = 0.0f;
+                }
+                if (fabsf(ty) < kWaterDeadzone) {
+                    ty = 0.0f;
+                }
+                self->water_gx_ += kWaterFilterAlpha * (tx - self->water_gx_);
+                self->water_gy_ += kWaterFilterAlpha * (ty - self->water_gy_);
+            }
+        }
+        const int64_t t_accel1 = esp_timer_get_time();
+
+        // Fixed substep: the springs are stiff enough that letting the step
+        // follow the frame time would go unstable the moment a frame runs long.
+        constexpr float kFixedStep = 1.0f / 240.0f;
+        int steps = static_cast<int>(dt / kFixedStep + 0.5f);
+        if (steps < kWaterSubsteps) steps = kWaterSubsteps;
+        if (steps > 10) steps = 10;
+        const int64_t t_step0 = t_accel1;
+        for (int i = 0; i < steps; ++i) {
+            self->StepWater(kFixedStep);
+        }
+        const int64_t t_render0 = esp_timer_get_time();
+        self->RenderWater();
+        const int64_t t_end = esp_timer_get_time();
+
+        // Frame-rate probe: logs measured fps plus the split between physics and
+        // rasterisation every two seconds, so tuning is not done by guesswork.
+        static int probe_frames = 0;
+        static int64_t probe_start = 0;
+        static int64_t probe_step_us = 0;
+        static int64_t probe_render_us = 0;
+        static int64_t probe_accel_us = 0;
+        if (probe_start == 0) {
+            probe_start = t_end;
+        }
+        ++probe_frames;
+        probe_accel_us += t_accel1 - t_accel0;
+        probe_step_us += t_render0 - t_step0;
+        probe_render_us += t_end - t_render0;
+        if (t_end - probe_start >= 2000000) {
+            const float span = static_cast<float>(t_end - probe_start) * 1e-6f;
+            ESP_LOGI(TAG,
+                     "water fps=%.1f acc=%.2fms step=%.2fms render=%.2fms "
+                     "g=(%.2f,%.2f) raw=(%.2f,%.2f,%.2f) "
+                     "bbox_screen=(%d,%d)-(%d,%d)",
+                     probe_frames / span,
+                     probe_accel_us / 1000.0f / probe_frames,
+                     probe_step_us / 1000.0f / probe_frames,
+                     probe_render_us / 1000.0f / probe_frames,
+                     self->water_gx_, self->water_gy_, last_ax, last_ay, last_az,
+                     self->water_ox_ + self->water_prev_x0_,
+                     self->water_oy_ + self->water_prev_y0_,
+                     self->water_ox_ + self->water_prev_x1_,
+                     self->water_oy_ + self->water_prev_y1_);
+            probe_frames = 0;
+            probe_step_us = 0;
+            probe_render_us = 0;
+            probe_accel_us = 0;
+            probe_start = t_end;
+        }
+
+        next_us += kFrameUs;
+        int64_t wait_ms = (next_us - esp_timer_get_time()) / 1000;
+        if (wait_ms < 1) {
+            wait_ms = 1;
+            next_us = esp_timer_get_time();
+        }
+        vTaskDelay(pdMS_TO_TICKS(wait_ms));
+    }
 }

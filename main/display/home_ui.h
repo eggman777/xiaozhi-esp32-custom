@@ -3,6 +3,8 @@
 
 #include <lvgl.h>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include <functional>
 
@@ -14,7 +16,8 @@ class Display;
 //   clock_screen_      (level 2: clock app)
 //   pomo_screen_       (level 2: pomodoro timer)
 //   pomo_settings_     (level 3: editable durations)
-// Level-2 screens return to the launcher on a bottom-up swipe.
+// Level-2 screens return to the launcher on a bottom-edge upward swipe; the
+// level-3 settings page steps back to the pomodoro page instead of skipping it.
 class HomeUI {
 public:
     static HomeUI& GetInstance();
@@ -26,12 +29,17 @@ public:
     void ShowAi();
     void ShowClock();
     void ShowPomodoro();
+    void ShowWater();
     void SetReturnHomeCallback(std::function<void()> cb);
     void ReturnHomeFromGesture();
 
     // True while a pomodoro countdown is actively running. Application uses
     // this to keep the device awake (no screen dim / power off) during a session.
     bool IsPomodoroActive() const;
+
+    // True while the liquid-water game is visible. Application uses this to
+    // keep the device awake while the user is tilting the board.
+    bool IsWaterActive() const;
 
     // Called when a phase finishes, so the app layer can play the local chime
     // without HomeUI depending on Application.
@@ -51,7 +59,7 @@ private:
     // Which interactive screen is currently visible. The global input router
     // uses this so clicks only hit widgets on the active page, and swipe-to-
     // return works on every level-2 page (including the busy AI chat screen).
-    enum class Page { kLauncher, kAi, kClock, kPomodoro, kPomoSettings };
+    enum class Page { kLauncher, kAi, kClock, kPomodoro, kPomoSettings, kWater };
 
     // A clickable region resolved by absolute coordinates, independent of
     // LVGL's object hit-testing (which proved unreliable on this panel).
@@ -63,7 +71,7 @@ private:
         int expand_x;        // invisible hit-area padding (bigger touch target)
         int expand_y;        // without changing the visual size of the button
     };
-    static constexpr int kMaxHotspots = 16;
+    static constexpr int kMaxHotspots = 24;
 
     struct Durations {
         int focus_min = 25;
@@ -73,12 +81,15 @@ private:
     };
 
     void Build();
+    void BuildClock();
     void ShowLauncherLocked();
+    void SetLauncherScroll(int offset);
     void ShowAiLocked();
     void ShowClockLocked();
     void ShowPomodoroLocked();
     void ShowPomoSettingsLocked();
     void UpdateClock();
+    void UpdateClockDots(int sec);
 
     // pomodoro
     void BuildPomodoro();
@@ -98,6 +109,17 @@ private:
     void OnPomodoroTick();
     const char* PhaseLabel() const;
 
+    // liquid water
+    void BuildWater();
+    void ShowWaterLocked();
+    void ResetWater();
+    void StirWater(int x, int y);
+    void StepWater(float dt);
+    void RenderWater();
+    static void OnWaterClicked(lv_event_t* e);
+    static void OnWaterTouchCb(lv_event_t* e);
+    static void WaterTask(void* arg);
+
     static void OnAiClicked(lv_event_t* e);
     static void OnClockClicked(lv_event_t* e);
     static void OnPomoClicked(lv_event_t* e);
@@ -110,12 +132,22 @@ private:
     static void OnClockTimer(void* arg);
     static void OnPomoTimer(void* arg);
 
+    // TEMPORARY: gravity calibration probe. Prints the raw accelerometer
+    // vector at 4 Hz so the screen-axis mapping can be measured on hardware
+    // instead of guessed. Removed once the mapping is fixed.
+    static void OnCalibTimer(void* arg);
+
     // Global input router (attached to the touch indev in Init).
     static void OnGlobalInput(lv_event_t* e);
     void HandleGlobalPress(int x, int y);
+    void HandleGlobalMove(int x, int y);
     void HandleGlobalRelease(int x, int y);
+    // Pops one navigation level: settings -> pomodoro, anything else -> launcher.
+    void GoBackFromGesture();
     void RegisterHotspot(lv_obj_t* obj, int action, Page page, int data = 0,
                          int expand_x = 8, int expand_y = 8);
+    // Returns the index of the hotspot a touch point should activate, or -1.
+    int HitTestHotspot(int x, int y);
     void DispatchHotspot(int action, int data);
 
     Display* display_ = nullptr;
@@ -124,6 +156,11 @@ private:
     lv_obj_t* clock_screen_ = nullptr;
     lv_obj_t* clock_time_ = nullptr;
     lv_obj_t* clock_date_ = nullptr;
+    // One dot per second around the dial; only the two that change per tick are
+    // restyled, so the ring never costs a full repaint except once a minute.
+    static constexpr int kClockDotCount = 60;
+    lv_obj_t* clock_dots_[kClockDotCount] = {};
+    int clock_last_sec_ = -1;
     esp_timer_handle_t clock_timer_ = nullptr;
     std::function<void()> on_return_home_;
     bool initialized_ = false;
@@ -145,6 +182,62 @@ private:
     esp_timer_handle_t pomo_timer_ = nullptr;
     std::function<void()> on_chime_;
     std::function<void()> on_wake_;
+
+    // launcher scrolling viewport (vertical list of app cards)
+    lv_obj_t* launcher_view_ = nullptr;
+    int launcher_scroll_base_ = 0;  // scroll_y captured on touch-down
+
+    // liquid water. A closed ring of boundary points -- not a grid field.
+    // The float mask pair is read several times per frame, so it lives in
+    // internal SRAM; only the RGB565 canvas sits in PSRAM.
+    static constexpr int kWaterRingPoints = 26;
+    lv_obj_t* water_screen_ = nullptr;
+    lv_obj_t* water_canvas_ = nullptr;
+    void* water_buf_ = nullptr;
+    bool water_full_redraw_ = false;
+    float* water_mask_ = nullptr;
+    float* water_mask_tmp_ = nullptr;
+    // 160x160 byte coverage, one value per canvas pixel: the antialiased edge.
+    // Lives in PSRAM (25.6KB); the two float grids stay in internal SRAM.
+    uint8_t* water_cov_ = nullptr;
+    // Subdivided outline in canvas pixels, plus the scanline crossing scratch.
+    static constexpr int kWaterOutlineMax = 2 * kWaterRingPoints + 2;
+    float water_out_x_[kWaterOutlineMax] = {};
+    float water_out_y_[kWaterOutlineMax] = {};
+    float water_xs_[2 * kWaterOutlineMax + 2] = {};
+    float water_ring_x_[kWaterRingPoints] = {};
+    float water_ring_y_[kWaterRingPoints] = {};
+    float water_ring_vx_[kWaterRingPoints] = {};
+    float water_ring_vy_[kWaterRingPoints] = {};
+    float water_ring_r0_ = 1.0f;
+    float water_ring_l0_ = 1.0f;
+    uint8_t water_rlut_[256] = {};
+    uint8_t water_glut_[256] = {};
+    uint8_t water_blut_[256] = {};
+    uint16_t water_bg_ = 0;
+    uint8_t water_bg_r_ = 0;
+    uint8_t water_bg_g_ = 0;
+    uint8_t water_bg_b_ = 0;
+    float water_gx_ = 0.0f;
+    float water_gy_ = 0.0f;
+    TaskHandle_t water_task_ = nullptr;
+    volatile bool water_visible_ = false;
+    int64_t water_last_frame_us_ = 0;
+    int64_t water_last_tap_us_ = 0;
+    int water_tap_x_ = 0;
+    int water_tap_y_ = 0;
+    // Dirty rect: union of this frame and the previous one, so pixels the water
+    // has just left are repainted back to background.
+    int water_prev_x0_ = 0;
+    int water_prev_x1_ = 0;
+    int water_prev_y0_ = 0;
+    int water_prev_y1_ = 0;
+    bool water_prev_valid_ = false;
+    // Canvas origin in screen coordinates. The dirty rect is tracked in canvas
+    // space and has to be offset by this before it is handed to LVGL, which
+    // works in absolute coordinates.
+    int water_ox_ = 0;
+    int water_oy_ = 0;
 
     Page active_page_ = Page::kLauncher;
     Hotspot hotspots_[kMaxHotspots];
