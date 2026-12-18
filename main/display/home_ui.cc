@@ -151,6 +151,23 @@ constexpr uint32_t kTileMintLight = 0xC7F2E8;
 constexpr uint32_t kTileMintDeep = 0x7CD3BE;
 constexpr uint32_t kTileMintIcon = 0x0E987C;
 constexpr int kTileSidePx = 5; // visible "thickness" at the tile bottom
+
+// Launcher micro-interactions. Everything here only invalidates tile-sized
+// regions (<= 98x88 each), so it stays smooth well above 30 fps on SPI 60MHz.
+// Set kEnableUiAnim to false to fall back to a fully static launcher.
+constexpr bool kEnableUiAnim = true;
+constexpr int kPressDownMs = 70;      // face flatten time on touch-down
+constexpr int kPressUpMs = 130;       // bounce back on release / cancel
+constexpr int kPressCancelMs = 90;    // faster restore when the finger slides off
+constexpr lv_opa_t kPressDarken = 26; // ~10% darker face while held
+constexpr int kEnterMs = 170;         // per-tile entrance duration
+constexpr int kEnterStaggerMs = 38;   // delay step between the four tiles
+constexpr int kEnterOffsetY = 10;     // tile starts this many px lower
+constexpr int kOpenDelayMs = 110;     // bounce time before the app opens
+constexpr int kLauncherCancelSlopPx = 10; // moving farther than this cancels the press
+constexpr int kHintBreathMs = 800;    // one direction of the hint pulse
+constexpr lv_opa_t kHintOpaLow = 100; // ~40%
+constexpr lv_opa_t kHintOpaHigh = 178; // ~70%
 constexpr int kLauncherViewY = 57;
 constexpr int kLauncherViewH = 183;
 constexpr int kLauncherTileW = 98;
@@ -158,6 +175,7 @@ constexpr int kLauncherTileH = 78;
 constexpr int kLauncherGap = 10;
 constexpr int kLauncherColX[2] = {16, 126};
 constexpr int kLauncherDiscSize = 42;
+constexpr int kTileFaceH = kLauncherTileH - kTileSidePx;
 
 // Weekday / month names shared by the clock face and the launcher header.
 const char* const kWeekdays[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
@@ -281,7 +299,7 @@ lv_obj_t* CreateScreen() {
 // Draws only the subtle bottom hint bar. Swipe handling is done globally at
 // the indev layer (see HomeUI::OnGlobalInput) so it works even on the busy AI
 // chat screen where child widgets swallow object-level events.
-void AddSwipeUpLayer(lv_obj_t* screen, uint32_t hint_color = kHintColor) {
+lv_obj_t* AddSwipeUpLayer(lv_obj_t* screen, uint32_t hint_color = kHintColor) {
     lv_obj_t* hint = lv_obj_create(screen);
     lv_obj_set_size(hint, 56, 4);
     lv_obj_set_style_radius(hint, 2, 0);
@@ -290,6 +308,7 @@ void AddSwipeUpLayer(lv_obj_t* screen, uint32_t hint_color = kHintColor) {
     lv_obj_set_style_border_width(hint, 0, 0);
     lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -6);
     lv_obj_remove_flag(hint, LV_OBJ_FLAG_CLICKABLE);
+    return hint;
 }
 
 // One launcher tile: a candy-style block. The tile itself is painted in the
@@ -299,8 +318,8 @@ void AddSwipeUpLayer(lv_obj_t* screen, uint32_t hint_color = kHintColor) {
 // Tiles have no click callback on purpose: activation goes through the global
 // coordinate router so a scroll drag never opens the app under the finger
 // (see HandleGlobalRelease).
-lv_obj_t* CreateTile(lv_obj_t* parent, const char* icon, uint32_t tile_color,
-                     uint32_t tile_light, uint32_t tile_deep,
+lv_obj_t* CreateTile(lv_obj_t* parent, LauncherTileParts* parts, const char* icon,
+                     uint32_t tile_color, uint32_t tile_light, uint32_t tile_deep,
                      uint32_t accent_color, const char* title,
                      const lv_font_t* label_font, const lv_font_t* icon_font) {
     lv_obj_t* tile = lv_obj_create(parent);
@@ -333,7 +352,7 @@ lv_obj_t* CreateTile(lv_obj_t* parent, const char* icon, uint32_t tile_color,
     lv_obj_remove_flag(face, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(face, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t* disc = lv_obj_create(tile);
+    lv_obj_t* disc = lv_obj_create(face);
     lv_obj_set_size(disc, kLauncherDiscSize, kLauncherDiscSize);
     lv_obj_set_style_radius(disc, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(disc, lv_color_hex(kDiscFill), 0);
@@ -355,12 +374,23 @@ lv_obj_t* CreateTile(lv_obj_t* parent, const char* icon, uint32_t tile_color,
     lv_obj_center(icon_label);
     lv_obj_remove_flag(icon_label, LV_OBJ_FLAG_CLICKABLE);
 
-    lv_obj_t* title_label = lv_label_create(tile);
+    lv_obj_t* title_label = lv_label_create(face);
     lv_label_set_text(title_label, title);
     lv_obj_set_style_text_font(title_label, label_font, 0);
     lv_obj_set_style_text_color(title_label, lv_color_hex(kTileLabelColor), 0);
-    lv_obj_align(title_label, LV_ALIGN_BOTTOM_MID, 0, -9);
+    // Anchored to the face's bottom so it sinks with the face when pressed.
+    lv_obj_align(title_label, LV_ALIGN_BOTTOM_MID, 0, -5);
     lv_obj_remove_flag(title_label, LV_OBJ_FLAG_CLICKABLE);
+
+    if (parts != nullptr) {
+        parts->tile = tile;
+        parts->face = face;
+        parts->disc = disc;
+        parts->icon_label = icon_label;
+        parts->title_label = title_label;
+        parts->light_color = tile_light;
+        parts->base_color = tile_color;
+    }
     return tile;
 }
 
@@ -618,36 +648,47 @@ void HomeUI::Build() {
     const int row1 = 0;
     const int row2 = kLauncherTileH + kLauncherGap;
 
-    lv_obj_t* ai_tile = CreateTile(launcher_view_, MATERIAL_SYMBOLS_CHAT_BUBBLE,
-                                   kTilePink, kTilePinkLight, kTilePinkDeep,
-                                   kTilePinkIcon, "Assistant",
-                                   label_font, tile_icon_font);
+    // Tile order matches LauncherTileParts indices: 0 Assistant, 1 Clock,
+    // 2 Focus, 3 Water. Positions are also recorded for the entrance animation.
+    const int tile_x[4] = {kLauncherColX[0], kLauncherColX[1], kLauncherColX[0],
+                           kLauncherColX[1]};
+    const int tile_y[4] = {row1, row1, row2, row2};
+    for (int i = 0; i < kLauncherTileCount; ++i) {
+        launcher_tiles_[i].base_x = tile_x[i];
+        launcher_tiles_[i].base_y = tile_y[i];
+    }
+
+    lv_obj_t* ai_tile = CreateTile(launcher_view_, &launcher_tiles_[0],
+                                   MATERIAL_SYMBOLS_CHAT_BUBBLE, kTilePink,
+                                   kTilePinkLight, kTilePinkDeep, kTilePinkIcon,
+                                   "Assistant", label_font, tile_icon_font);
     lv_obj_set_pos(ai_tile, kLauncherColX[0], row1);
     RegisterHotspot(ai_tile, kActOpenAi, Page::kLauncher, 0, 4, 4);
 
-    lv_obj_t* clock_tile = CreateTile(launcher_view_, MATERIAL_SYMBOLS_SCHEDULE,
-                                      kTileLavender, kTileLavenderLight,
-                                      kTileLavenderDeep, kTileLavenderIcon, "Clock",
-                                      label_font, tile_icon_font);
+    lv_obj_t* clock_tile = CreateTile(launcher_view_, &launcher_tiles_[1],
+                                      MATERIAL_SYMBOLS_SCHEDULE, kTileLavender,
+                                      kTileLavenderLight, kTileLavenderDeep,
+                                      kTileLavenderIcon, "Clock", label_font,
+                                      tile_icon_font);
     lv_obj_set_pos(clock_tile, kLauncherColX[1], row1);
     RegisterHotspot(clock_tile, kActOpenClock, Page::kLauncher, 0, 4, 4);
 
-    lv_obj_t* pomo_tile = CreateTile(launcher_view_, MATERIAL_SYMBOLS_ALARM,
-                                     kTilePeach, kTilePeachLight, kTilePeachDeep,
-                                     kTilePeachIcon, "Focus",
-                                     label_font, tile_icon_font);
+    lv_obj_t* pomo_tile = CreateTile(launcher_view_, &launcher_tiles_[2],
+                                     MATERIAL_SYMBOLS_ALARM, kTilePeach,
+                                     kTilePeachLight, kTilePeachDeep, kTilePeachIcon,
+                                     "Focus", label_font, tile_icon_font);
     lv_obj_set_pos(pomo_tile, kLauncherColX[0], row2);
     RegisterHotspot(pomo_tile, kActOpenPomo, Page::kLauncher, 0, 4, 4);
 
-    lv_obj_t* water_tile = CreateTile(launcher_view_, MATERIAL_SYMBOLS_ARROW_DOWNWARD,
-                                      kTileMint, kTileMintLight, kTileMintDeep,
-                                      kTileMintIcon, "Water",
-                                      label_font, tile_icon_font);
+    lv_obj_t* water_tile = CreateTile(launcher_view_, &launcher_tiles_[3],
+                                      MATERIAL_SYMBOLS_ARROW_DOWNWARD, kTileMint,
+                                      kTileMintLight, kTileMintDeep, kTileMintIcon,
+                                      "Water", label_font, tile_icon_font);
     lv_obj_set_pos(water_tile, kLauncherColX[1], row2);
     RegisterHotspot(water_tile, kActOpenWater, Page::kLauncher, 0, 4, 4);
 
-    // Pink hint bar to match the new theme.
-    AddSwipeUpLayer(launcher_screen_, kHintPink);
+    // Pink hint bar to match the new theme; kept for the breathing animation.
+    launcher_hint_ = AddSwipeUpLayer(launcher_screen_, kHintPink);
 
     // ---- Level 2: clock ----
     BuildClock();
@@ -750,7 +791,212 @@ void HomeUI::ShowLauncherLocked() {
             SetLauncherScroll(launcher_saved_scroll_);
         }
         UpdateLauncherClock();
+        StartLauncherEntrance();
     }
+}
+
+// ---- Launcher micro-interactions -------------------------------------------
+//
+// Press: the tile face flattens from kTileFaceH to the full tile height (the
+// 5px deep bottom strip is covered) so the block reads as a pressed key, and
+// the face colours darken slightly. Release animates the face back; a valid
+// tap waits kOpenDelayMs so the bounce is visible before the page switches.
+// Entrance: tiles start kEnterOffsetY lower with zero opacity and fade/slide
+// in one after another (kEnterStaggerMs apart). Hint: the swipe-up bar slowly
+// breathes between 70% and 40% opacity. Every animated region is one tile or
+// the 56x4 hint bar, so the SPI bus stays far from saturated.
+
+namespace {
+
+void SetLauncherTileOpacity(const LauncherTileParts& p, lv_opa_t opa) {
+    lv_obj_set_style_bg_opa(p.tile, opa, 0);
+    lv_obj_set_style_bg_opa(p.face, opa, 0);
+    lv_obj_set_style_bg_opa(p.disc, opa, 0);
+    lv_obj_set_style_border_opa(p.disc, static_cast<lv_opa_t>((opa * LV_OPA_50) / 255), 0);
+    lv_obj_set_style_text_opa(p.icon_label, opa, 0);
+    lv_obj_set_style_text_opa(p.title_label, opa, 0);
+}
+
+}  // namespace
+
+int HomeUI::TileIndexForAction(int action) const {
+    switch (action) {
+        case kActOpenAi:
+            return 0;
+        case kActOpenClock:
+            return 1;
+        case kActOpenPomo:
+            return 2;
+        case kActOpenWater:
+            return 3;
+        default:
+            return -1;
+    }
+}
+
+int HomeUI::LauncherTileIndexFromVar(void* var) {
+    HomeUI& self = GetInstance();
+    for (int i = 0; i < kLauncherTileCount; ++i) {
+        if (var == static_cast<void*>(&self.launcher_tiles_[i])) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void HomeUI::OnLauncherPressAnim(void* var, int32_t value) {
+    const int idx = LauncherTileIndexFromVar(var);
+    if (idx < 0) return;
+    LauncherTileParts& p = GetInstance().launcher_tiles_[idx];
+    if (p.face == nullptr) return;
+    lv_obj_set_height(p.face, value);
+    // LVGL does not re-run child alignment on a parent resize, so re-anchor
+    // the label by hand: it rides the face down and back up.
+    lv_obj_align(p.title_label, LV_ALIGN_BOTTOM_MID, 0, -5);
+}
+
+void HomeUI::OnLauncherEnterAnim(void* var, int32_t value) {
+    const int idx = LauncherTileIndexFromVar(var);
+    if (idx < 0) return;
+    LauncherTileParts& p = GetInstance().launcher_tiles_[idx];
+    if (p.tile == nullptr) return;
+    const int v = std::clamp(static_cast<int>(value), 0, 100);
+    lv_obj_set_y(p.tile, p.base_y + (kEnterOffsetY * (100 - v) + 50) / 100);
+    SetLauncherTileOpacity(p, static_cast<lv_opa_t>((v * 255 + 50) / 100));
+}
+
+void HomeUI::OnLauncherHintAnim(void* var, int32_t value) {
+    lv_obj_t* hint = static_cast<lv_obj_t*>(var);
+    if (hint == nullptr) return;
+    lv_obj_set_style_bg_opa(hint, static_cast<lv_opa_t>(value), 0);
+}
+
+void HomeUI::OnLauncherOpenTimer(lv_timer_t* timer) {
+    (void)timer;
+    HomeUI& self = GetInstance();
+    self.launcher_open_timer_ = nullptr;
+    const int action = self.launcher_pending_action_;
+    const int data = self.launcher_pending_data_;
+    ESP_LOGI(TAG, "launcher open after bounce: action=%d", action);
+    self.DispatchHotspot(action, data);
+}
+
+void HomeUI::FinishLauncherEntrance() {
+    for (int i = 0; i < kLauncherTileCount; ++i) {
+        LauncherTileParts& p = launcher_tiles_[i];
+        if (p.tile == nullptr) continue;
+        lv_anim_delete(&p, OnLauncherEnterAnim);
+        lv_anim_delete(&p, OnLauncherPressAnim);
+        lv_obj_set_pos(p.tile, p.base_x, p.base_y);
+        lv_obj_set_height(p.face, kTileFaceH);
+        lv_obj_align(p.title_label, LV_ALIGN_BOTTOM_MID, 0, -5);
+        lv_obj_set_style_bg_color(p.face, lv_color_hex(p.light_color), 0);
+        lv_obj_set_style_bg_grad_color(p.face, lv_color_hex(p.base_color), 0);
+        SetLauncherTileOpacity(p, LV_OPA_COVER);
+    }
+    launcher_pressed_tile_ = -1;
+}
+
+void HomeUI::StartLauncherEntrance() {
+    if (launcher_open_timer_ != nullptr) {
+        lv_timer_delete(launcher_open_timer_);
+        launcher_open_timer_ = nullptr;
+    }
+    StopLauncherHintBreathing();
+    if (!kEnableUiAnim) {
+        FinishLauncherEntrance();
+        return;
+    }
+    launcher_pressed_tile_ = -1;
+    for (int i = 0; i < kLauncherTileCount; ++i) {
+        LauncherTileParts& p = launcher_tiles_[i];
+        if (p.tile == nullptr) continue;
+        lv_anim_delete(&p, OnLauncherEnterAnim);
+        lv_anim_delete(&p, OnLauncherPressAnim);
+        lv_obj_set_height(p.face, kTileFaceH);
+        lv_obj_align(p.title_label, LV_ALIGN_BOTTOM_MID, 0, -5);
+        lv_obj_set_style_bg_color(p.face, lv_color_hex(p.light_color), 0);
+        lv_obj_set_style_bg_grad_color(p.face, lv_color_hex(p.base_color), 0);
+        lv_obj_set_pos(p.tile, p.base_x, p.base_y + kEnterOffsetY);
+        SetLauncherTileOpacity(p, LV_OPA_TRANSP);
+
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, &p);
+        lv_anim_set_exec_cb(&a, OnLauncherEnterAnim);
+        lv_anim_set_values(&a, 0, 100);
+        lv_anim_set_duration(&a, kEnterMs);
+        lv_anim_set_delay(&a, static_cast<uint32_t>(i) * kEnterStaggerMs);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_set_early_apply(&a, true);
+        lv_anim_start(&a);
+    }
+    StartLauncherHintBreathing();
+}
+
+void HomeUI::StartLauncherHintBreathing() {
+    if (!kEnableUiAnim || launcher_hint_ == nullptr) return;
+    lv_anim_delete(launcher_hint_, OnLauncherHintAnim);
+    lv_obj_set_style_bg_opa(launcher_hint_, kHintOpaHigh, 0);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, launcher_hint_);
+    lv_anim_set_exec_cb(&a, OnLauncherHintAnim);
+    lv_anim_set_values(&a, kHintOpaHigh, kHintOpaLow);
+    lv_anim_set_duration(&a, kHintBreathMs);
+    lv_anim_set_reverse_duration(&a, kHintBreathMs);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+}
+
+void HomeUI::StopLauncherHintBreathing() {
+    if (launcher_hint_ == nullptr) return;
+    lv_anim_delete(launcher_hint_, OnLauncherHintAnim);
+    lv_obj_set_style_bg_opa(launcher_hint_, LV_OPA_70, 0);
+}
+
+void HomeUI::SetLauncherTilePressed(int index, bool pressed, int duration_ms) {
+    if (index < 0 || index >= kLauncherTileCount) return;
+    LauncherTileParts& p = launcher_tiles_[index];
+    if (p.face == nullptr) return;
+
+    lv_anim_delete(&p, OnLauncherPressAnim);
+    if (pressed) {
+        if (!kEnableUiAnim) {
+            lv_obj_set_height(p.face, kLauncherTileH);
+            lv_obj_align(p.title_label, LV_ALIGN_BOTTOM_MID, 0, -5);
+            return;
+        }
+        lv_obj_set_style_bg_color(p.face, lv_color_darken(lv_color_hex(p.light_color), kPressDarken), 0);
+        lv_obj_set_style_bg_grad_color(p.face, lv_color_darken(lv_color_hex(p.base_color), kPressDarken), 0);
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, &p);
+        lv_anim_set_exec_cb(&a, OnLauncherPressAnim);
+        lv_anim_set_values(&a, lv_obj_get_height(p.face), kLauncherTileH);
+        lv_anim_set_duration(&a, kPressDownMs);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+        return;
+    }
+
+    // Released or cancelled: colours snap back, geometry eases home.
+    lv_obj_set_style_bg_color(p.face, lv_color_hex(p.light_color), 0);
+    lv_obj_set_style_bg_grad_color(p.face, lv_color_hex(p.base_color), 0);
+    if (!kEnableUiAnim || duration_ms <= 0) {
+        lv_obj_set_height(p.face, kTileFaceH);
+        lv_obj_align(p.title_label, LV_ALIGN_BOTTOM_MID, 0, -5);
+        return;
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, &p);
+    lv_anim_set_exec_cb(&a, OnLauncherPressAnim);
+    lv_anim_set_values(&a, lv_obj_get_height(p.face), kTileFaceH);
+    lv_anim_set_duration(&a, duration_ms);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
 }
 
 // Refreshes the launcher header time/date. Called while the launcher is
@@ -928,9 +1174,24 @@ void HomeUI::HandleGlobalPress(int x, int y) {
     if (active_page_ == Page::kWater) {
         StirWater(x, y);
     } else if (active_page_ == Page::kLauncher && launcher_view_ != nullptr) {
+        // Settle any entrance animation first so tile coordinates are at rest.
+        FinishLauncherEntrance();
+        // A pending open from the previous tap is superseded by this press.
+        if (launcher_open_timer_ != nullptr) {
+            lv_timer_delete(launcher_open_timer_);
+            launcher_open_timer_ = nullptr;
+        }
         // LVGL scrolls the list itself; remember where it started so a release
         // that scrolled can be told apart from a tap on a card.
         launcher_scroll_base_ = lv_obj_get_scroll_y(launcher_view_);
+        const int best = HitTestHotspot(x, y);
+        if (best >= 0) {
+            const int tile_idx = TileIndexForAction(hotspots_[best].action);
+            if (tile_idx >= 0) {
+                launcher_pressed_tile_ = tile_idx;
+                SetLauncherTilePressed(tile_idx, true, kPressDownMs);
+            }
+        }
     } else if (active_page_ == Page::kAi) {
         ai_dragging_ = false;
         ai_look_x_ = x;
@@ -941,6 +1202,15 @@ void HomeUI::HandleGlobalMove(int x, int y) {
     // Drag handling lives in LVGL: it owns the scroll gesture for the launcher
     // and stirs the water through the canvas PRESSING callback. The AI screen
     // has no scrollable content, so a drag there is free for the eyes to follow.
+    if (active_page_ == Page::kLauncher && launcher_pressed_tile_ >= 0) {
+        const int dx = x - touch_down_x_;
+        const int dy = y - touch_down_y_;
+        if (dx * dx + dy * dy > kLauncherCancelSlopPx * kLauncherCancelSlopPx) {
+            const int tile_idx = launcher_pressed_tile_;
+            launcher_pressed_tile_ = -1;
+            SetLauncherTilePressed(tile_idx, false, kPressCancelMs);
+        }
+    }
     if (active_page_ == Page::kAi && touch_down_valid_ && display_ != nullptr) {
         const int dx = x - touch_down_x_;
         const int dy = y - touch_down_y_;
@@ -998,6 +1268,11 @@ void HomeUI::HandleGlobalRelease(int x, int y) {
     if (active_page_ == Page::kLauncher && launcher_view_ != nullptr) {
         const int delta = lv_obj_get_scroll_y(launcher_view_) - launcher_scroll_base_;
         if (delta > 4 || delta < -4) {
+            if (launcher_pressed_tile_ >= 0) {
+                const int tile_idx = launcher_pressed_tile_;
+                launcher_pressed_tile_ = -1;
+                SetLauncherTilePressed(tile_idx, false, kPressCancelMs);
+            }
             return;
         }
     }
@@ -1058,6 +1333,23 @@ void HomeUI::HandleGlobalRelease(int x, int y) {
     // Button clicks resolved by absolute coordinates, independent of LVGL
     // object hit-testing.
     int best = HitTestHotspot(x, y);
+    if (active_page_ == Page::kLauncher) {
+        if (launcher_pressed_tile_ >= 0) {
+            const int tile_idx = launcher_pressed_tile_;
+            launcher_pressed_tile_ = -1;
+            SetLauncherTilePressed(tile_idx, false, kPressUpMs);
+        }
+        if (kEnableUiAnim && best >= 0 &&
+            TileIndexForAction(hotspots_[best].action) >= 0) {
+            // Hold the page switch for kOpenDelayMs so the bounce is seen,
+            // then open the app from a one-shot timer.
+            launcher_pending_action_ = hotspots_[best].action;
+            launcher_pending_data_ = hotspots_[best].data;
+            launcher_open_timer_ = lv_timer_create(OnLauncherOpenTimer, kOpenDelayMs, this);
+            lv_timer_set_repeat_count(launcher_open_timer_, 1);
+            return;
+        }
+    }
     if (best >= 0) {
         DispatchHotspot(hotspots_[best].action, hotspots_[best].data);
     }
@@ -1146,6 +1438,15 @@ void HomeUI::RegisterHotspot(lv_obj_t* obj, int action, Page page, int data,
 }
 
 void HomeUI::DispatchHotspot(int action, int data) {
+    if (active_page_ == Page::kLauncher) {
+        // Leaving the launcher: stop its loops so nothing ticks on a hidden
+        // screen, and drop any half-finished bounce.
+        StopLauncherHintBreathing();
+        for (int i = 0; i < kLauncherTileCount; ++i) {
+            lv_anim_delete(&launcher_tiles_[i], OnLauncherPressAnim);
+            lv_anim_delete(&launcher_tiles_[i], OnLauncherEnterAnim);
+        }
+    }
     switch (action) {
         case kActOpenAi:
             ShowAiLocked();
