@@ -11,6 +11,7 @@
 #include "settings.h"
 #include "system_info.h"
 #include "text_glyph_payload.h"
+#include "voice_recorder.h"
 #include "websocket_protocol.h"
 
 #include <driver/gpio.h>
@@ -96,6 +97,7 @@ void Application::Initialize() {
     };
     callbacks.on_playback_progress = [this](uint32_t playback_id, uint32_t media_position_ms) {
         notify_player_.OnPlaybackProgress(playback_id, media_position_ms);
+        VoiceRecorder::GetInstance().OnPlaybackProgress(playback_id, media_position_ms);
     };
     audio_service_.SetCallbacks(callbacks);
 
@@ -120,6 +122,8 @@ void Application::Initialize() {
     HomeUI::GetInstance().SetWakeCallback([this]() {
         Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
     });
+    HomeUI::GetInstance().SetRecorderEnterCallback([this]() { EnterRecorderMode(); });
+    HomeUI::GetInstance().SetRecorderExitCallback([this]() { ExitRecorderMode(); });
 
     // Add state change listeners
     state_machine_.AddStateChangeListener([this](DeviceState old_state, DeviceState new_state) {
@@ -629,6 +633,11 @@ void Application::InitializeProtocol() {
         Schedule([this]() {
             auto display = Board::GetInstance().GetDisplay();
             display->SetChatMessage("system", "");
+            if (asr_only_) {
+                asr_only_ = false;
+                asr_result_pending_ = false;
+                asr_callback_ = nullptr;
+            }
             SetDeviceState(kDeviceStateIdle);
         });
     });
@@ -638,6 +647,32 @@ void Application::InitializeProtocol() {
         auto type = cJSON_GetObjectItem(root, "type");
         if (!cJSON_IsString(type)) {
             ESP_LOGW(TAG, "Incoming JSON message has no type");
+            return;
+        }
+        if (asr_only_) {
+            // Voice naming turn: capture the STT text and swallow the rest of
+            // the assistant reply (TTS/LLM/emotion) so nothing leaks onto the
+            // recorder UI or the speaker.
+            if (strcmp(type->valuestring, "stt") == 0 && asr_result_pending_) {
+                auto text = cJSON_GetObjectItem(root, "text");
+                std::string msg =
+                    (cJSON_IsString(text) && text->valuestring != nullptr) ? text->valuestring : "";
+                ESP_LOGI(TAG, "ASR-only stt: %s", msg.c_str());
+                asr_result_pending_ = false;
+                auto cb = std::move(asr_callback_);
+                asr_callback_ = nullptr;
+                if (cb) {
+                    Schedule([cb = std::move(cb), msg]() { cb(msg); });
+                }
+                Schedule([this]() {
+                    if (GetDeviceState() != kDeviceStateIdle) {
+                        SetDeviceState(kDeviceStateIdle);
+                    }
+                    if (protocol_ && protocol_->IsAudioChannelOpened()) {
+                        protocol_->CloseAudioChannel();
+                    }
+                });
+            }
             return;
         }
         if (strcmp(type->valuestring, "notify") == 0) {
@@ -852,6 +887,110 @@ void Application::HandleEnterStandbyEvent() {
         state == kDeviceStateConnecting || state == kDeviceStateNotifying) {
         SetDeviceState(kDeviceStateIdle);
     }
+}
+
+void Application::EnterRecorderMode() {
+    Schedule([this]() {
+        if (asr_only_) {
+            asr_only_ = false;
+            asr_result_pending_ = false;
+            asr_callback_ = nullptr;
+            if (GetDeviceState() == kDeviceStateListening && protocol_) {
+                protocol_->SendStopListening();
+            }
+            if (protocol_ && protocol_->IsAudioChannelOpened()) {
+                protocol_->CloseAudioChannel();
+            }
+        }
+        if (GetDeviceState() != kDeviceStateIdle) {
+            HandleEnterStandbyEvent();
+        }
+        audio_service_.EnableWakeWordDetection(false);
+        audio_service_.EnableVoiceProcessing(false);
+        ESP_LOGI(TAG, "Recorder mode entered: wake word paused");
+    });
+}
+
+void Application::ExitRecorderMode() {
+    Schedule([this]() {
+        if (asr_only_) {
+            asr_only_ = false;
+            asr_result_pending_ = false;
+            asr_callback_ = nullptr;
+            if (GetDeviceState() == kDeviceStateListening && protocol_) {
+                protocol_->SendStopListening();
+            }
+            if (protocol_ && protocol_->IsAudioChannelOpened()) {
+                protocol_->CloseAudioChannel();
+            }
+            if (GetDeviceState() != kDeviceStateIdle) {
+                SetDeviceState(kDeviceStateIdle);
+            }
+        }
+        if (GetDeviceState() == kDeviceStateIdle) {
+            audio_service_.EnableWakeWordDetection(true);
+        }
+        ESP_LOGI(TAG, "Recorder mode exited");
+    });
+}
+
+void Application::StartVoiceNaming(std::function<void(const std::string&)> cb) {
+    Schedule([this, cb = std::move(cb)]() mutable {
+        if (!protocol_) {
+            ESP_LOGW(TAG, "Voice naming: protocol not ready");
+            return;
+        }
+        if (GetDeviceState() != kDeviceStateIdle) {
+            HandleEnterStandbyEvent();
+        }
+        if (GetDeviceState() != kDeviceStateIdle) {
+            ESP_LOGW(TAG, "Voice naming: device busy (state=%d)",
+                     static_cast<int>(GetDeviceState()));
+            return;
+        }
+        asr_only_ = true;
+        asr_result_pending_ = true;
+        asr_callback_ = std::move(cb);
+        ESP_LOGI(TAG, "Voice naming: start ASR-only listening");
+        xEventGroupSetBits(event_group_, MAIN_EVENT_START_LISTENING);
+    });
+}
+
+void Application::StopVoiceNaming() {
+    Schedule([this]() {
+        if (!asr_only_ || !asr_result_pending_) {
+            return;
+        }
+        if (GetDeviceState() == kDeviceStateListening) {
+            if (protocol_) {
+                protocol_->SendStopListening();
+            }
+            SetDeviceState(kDeviceStateIdle);
+        }
+    });
+}
+
+void Application::CancelVoiceNaming() {
+    Schedule([this]() {
+        if (!asr_only_) {
+            return;
+        }
+        asr_only_ = false;
+        asr_result_pending_ = false;
+        asr_callback_ = nullptr;
+        if (GetDeviceState() == kDeviceStateListening) {
+            if (protocol_) {
+                protocol_->SendStopListening();
+            }
+            SetDeviceState(kDeviceStateIdle);
+        } else if (GetDeviceState() == kDeviceStateConnecting) {
+            SetDeviceState(kDeviceStateIdle);
+        }
+        if (protocol_ && protocol_->IsAudioChannelOpened()) {
+            protocol_->CloseAudioChannel();
+        }
+        ESP_LOGI(TAG, "Voice naming: cancelled");
+    });
 }
 
 void Application::HandleToggleChatEvent() {
@@ -1094,7 +1233,7 @@ void Application::HandleStateChangedEvent() {
                     "neutral");  // Then set emotion (wechat mode checks child count)
             }
             audio_service_.EnableVoiceProcessing(false);
-            audio_service_.EnableWakeWordDetection(true);
+            audio_service_.EnableWakeWordDetection(!HomeUI::GetInstance().IsRecorderActive());
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
@@ -1464,6 +1603,12 @@ bool Application::CanEnterSleepMode() {
     // The album doubles as a desk standee: the photo must stay lit and the
     // board must not power itself off while the album page is on screen.
     if (HomeUI::GetInstance().IsAlbumActive()) {
+        return false;
+    }
+
+    // The recorder app keeps the panel lit while browsing, recording, playing
+    // back or naming a memo (the power timer would otherwise dim after 60 s).
+    if (HomeUI::GetInstance().IsRecorderActive()) {
         return false;
     }
 

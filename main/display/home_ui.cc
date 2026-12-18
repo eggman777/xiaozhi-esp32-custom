@@ -42,6 +42,9 @@ LV_FONT_DECLARE(font_launcher_time_32);
 // 14px SimHei subset for the album upload overlay (URL stays on montserrat_14):
 // main/assets/fonts/album_ui_14.c.
 LV_FONT_DECLARE(album_ui_14);
+// 14px SimHei common-hanzi set for the voice recorder (labels + arbitrary
+// voice-recognized recording names): main/assets/fonts/rec_ui_14.c.
+LV_FONT_DECLARE(rec_ui_14);
 
 namespace {
 
@@ -167,7 +170,30 @@ constexpr uint32_t kTileSky = 0xA9D9F7;
 constexpr uint32_t kTileSkyLight = 0xD3ECFD;
 constexpr uint32_t kTileSkyDeep = 0x7FC0EA;
 constexpr uint32_t kTileSkyIcon = 0x1B7FBF;
+// 6th tile (Recorder): coral red, matches the record button accent.
+constexpr uint32_t kTileCoral = 0xFFB0B0;
+constexpr uint32_t kTileCoralLight = 0xFFD6D0;
+constexpr uint32_t kTileCoralDeep = 0xF2838F;
+constexpr uint32_t kTileCoralIcon = 0xD93B46;
 constexpr int kTileSidePx = 5; // visible "thickness" at the tile bottom
+
+// Voice recorder app: dark "phone recorder" palette, red record accent.
+constexpr uint32_t kRecBg = 0x11151B;
+constexpr uint32_t kRecCard = 0x1B222C;
+constexpr uint32_t kRecCardHi = 0x2A3442;
+constexpr uint32_t kRecLine = 0x2C3746;
+constexpr uint32_t kRecText = 0xF2F6FB;
+constexpr uint32_t kRecMuted = 0x8FA0B2;
+constexpr uint32_t kRecAccent = 0xFF5D5D;
+constexpr uint32_t kRecAccentDeep = 0xD93B46;
+constexpr uint32_t kRecDangerBg = 0x3A2026;
+constexpr uint32_t kRecDangerText = 0xFF9B9B;
+constexpr uint32_t kRecHint = 0x3B4655;
+constexpr int kRecDetailTrackW = 200;
+constexpr int kRecRowH = 26;
+constexpr int kRecListY = 42;
+constexpr int kRecWaveBaseY = 142;
+constexpr int kRecWaveMaxH = 40;
 
 // Album / desk standee. The photo is shown edge to edge on a black canvas;
 // a small dark pill ("3 / 12") appears on entry and on tap, then fades out of
@@ -329,6 +355,17 @@ enum InputAction {
     kActOpenPomo,
     kActOpenWater,
     kActOpenAlbum,
+    kActOpenRecorder,
+    kActRecRecord,
+    kActRecStopRecord,
+    kActRecOpenItem,     // data = index in rec_list_items_
+    kActRecPlayPause,
+    kActRecRename,
+    kActRecDelete,
+    kActRecBack,
+    kActRecNameCancel,
+    kActRecNameMid,
+    kActRecNamePrimary,
     kActPomoSettings,
     kActPomoToggle,
     kActPomoReset,
@@ -718,9 +755,9 @@ void HomeUI::Build() {
     // Tile order matches LauncherTileParts indices: 0 Assistant, 1 Clock,
     // 2 Focus, 3 Water, 4 Album. Positions are also recorded for the entrance
     // animation. The third row scrolls into view inside the viewport.
-    const int tile_x[5] = {kLauncherColX[0], kLauncherColX[1], kLauncherColX[0],
-                           kLauncherColX[1], kLauncherColX[0]};
-    const int tile_y[5] = {row1, row1, row2, row2, row3};
+    const int tile_x[6] = {kLauncherColX[0], kLauncherColX[1], kLauncherColX[0],
+                           kLauncherColX[1], kLauncherColX[0], kLauncherColX[1]};
+    const int tile_y[6] = {row1, row1, row2, row2, row3, row3};
     for (int i = 0; i < kLauncherTileCount; ++i) {
         launcher_tiles_[i].base_x = tile_x[i];
         launcher_tiles_[i].base_y = tile_y[i];
@@ -762,6 +799,13 @@ void HomeUI::Build() {
     lv_obj_set_pos(album_tile, kLauncherColX[0], row3);
     RegisterHotspot(album_tile, kActOpenAlbum, Page::kLauncher, 0, 4, 4);
 
+    lv_obj_t* rec_tile = CreateTile(launcher_view_, &launcher_tiles_[5],
+                                    MATERIAL_SYMBOLS_MIC, kTileCoral, kTileCoralLight,
+                                    kTileCoralDeep, kTileCoralIcon, "Recorder",
+                                    label_font, tile_icon_font);
+    lv_obj_set_pos(rec_tile, kLauncherColX[1], row3);
+    RegisterHotspot(rec_tile, kActOpenRecorder, Page::kLauncher, 0, 4, 4);
+
     // Pink hint bar to match the new theme; kept for the breathing animation.
     launcher_hint_ = AddSwipeUpLayer(launcher_screen_, kHintPink);
 
@@ -772,6 +816,7 @@ void HomeUI::Build() {
     BuildPomoSettings();
     BuildWater();
     BuildAlbum();
+    BuildRecorder();
 
     ShowLauncherLocked();
 }
@@ -848,6 +893,31 @@ bool HomeUI::IsAlbumActive() const {
     return active_page_ == Page::kAlbum;
 }
 
+bool HomeUI::IsRecorderActive() const {
+    return active_page_ == Page::kRecorderList ||
+           active_page_ == Page::kRecorderRecording ||
+           active_page_ == Page::kRecorderDetail ||
+           active_page_ == Page::kRecorderName;
+}
+
+void HomeUI::ShowRecorder() {
+    if (display_ == nullptr) {
+        return;
+    }
+    DisplayLockGuard lock(display_);
+    if (lock) {
+        ShowRecorderLocked();
+    }
+}
+
+void HomeUI::SetRecorderEnterCallback(std::function<void()> cb) {
+    on_recorder_enter_ = std::move(cb);
+}
+
+void HomeUI::SetRecorderExitCallback(std::function<void()> cb) {
+    on_recorder_exit_ = std::move(cb);
+}
+
 void HomeUI::SetChimeCallback(std::function<void()> cb) {
     on_chime_ = std::move(cb);
 }
@@ -873,6 +943,7 @@ void HomeUI::SetLauncherScroll(int offset) {
 
 void HomeUI::ShowLauncherLocked() {
     LeaveAlbumIfNeededLocked();
+    LeaveRecorderIfNeededLocked();
     const bool from_app = (active_page_ != Page::kLauncher);
     active_page_ = Page::kLauncher;
     water_visible_ = false;
@@ -1265,6 +1336,20 @@ void HomeUI::GoBackFromGesture() {
         ShowPomodoroLocked();
         return;
     }
+    if (active_page_ == Page::kRecorderName) {
+        VoiceRecorder::GetInstance().CancelNaming();
+        ShowRecorderDetailLocked(rec_detail_id_);
+        return;
+    }
+    if (active_page_ == Page::kRecorderRecording) {
+        FinishRecordingLocked();
+        return;
+    }
+    if (active_page_ == Page::kRecorderDetail) {
+        VoiceRecorder::GetInstance().StopPlayback();
+        ShowRecorderListLocked();
+        return;
+    }
     ReturnHomeFromGesture();
 }
 
@@ -1555,6 +1640,7 @@ int HomeUI::HitTestHotspot(int x, int y) {
     for (int i = 0; i < hotspot_count_; ++i) {
         Hotspot& h = hotspots_[i];
         if (h.page != active_page_ || h.obj == nullptr) continue;
+        if (lv_obj_has_flag(h.obj, LV_OBJ_FLAG_HIDDEN)) continue;
         // Launcher cards can be scrolled partially (or fully) out of the
         // viewport; a tap in the header band must not reach a card that has
         // slid up underneath it.
@@ -1637,6 +1723,95 @@ void HomeUI::DispatchHotspot(int action, int data) {
         case kActOpenAlbum:
             ShowAlbumLocked();
             break;
+        case kActOpenRecorder:
+            ShowRecorderLocked();
+            break;
+        case kActRecRecord: {
+            if (VoiceRecorder::GetInstance().StartRecording()) {
+                ShowRecorderRecordingLocked();
+            }
+            break;
+        }
+        case kActRecStopRecord:
+            FinishRecordingLocked();
+            break;
+        case kActRecOpenItem:
+            if (data >= 0 && data < static_cast<int>(rec_list_items_.size())) {
+                ShowRecorderDetailLocked(rec_list_items_[data].id);
+            }
+            break;
+        case kActRecPlayPause: {
+            VoiceRecorder& vr = VoiceRecorder::GetInstance();
+            if (!rec_detail_id_.empty()) {
+                if (vr.PlayingId() == rec_detail_id_ && vr.IsPlaying()) {
+                    vr.TogglePlayback();
+                } else {
+                    vr.Play(rec_detail_id_);
+                }
+                UpdateRecorderDetailUi();
+            }
+            break;
+        }
+        case kActRecRename:
+            StartRecorderNamingForDetail();
+            break;
+        case kActRecDelete: {
+            if (rec_detail_id_.empty()) {
+                break;
+            }
+            if (!rec_delete_armed_) {
+                rec_delete_armed_ = true;
+                rec_delete_arm_us_ = esp_timer_get_time();
+                if (rec_delete_label_ != nullptr) {
+                    lv_label_set_text(rec_delete_label_, "再点确认");
+                }
+                if (rec_delete_btn_ != nullptr) {
+                    lv_obj_set_style_bg_color(rec_delete_btn_, lv_color_hex(kRecAccentDeep), 0);
+                    lv_obj_set_style_text_color(rec_delete_label_, lv_color_hex(kRecText), 0);
+                }
+                break;
+            }
+            const std::string id = rec_detail_id_;
+            DisarmRecorderDelete();
+            VoiceRecorder::GetInstance().Delete(id);
+            rec_detail_id_.clear();
+            ShowRecorderListLocked();
+            break;
+        }
+        case kActRecBack:
+            VoiceRecorder::GetInstance().StopPlayback();
+            ShowRecorderListLocked();
+            break;
+        case kActRecNameCancel:
+            VoiceRecorder::GetInstance().CancelNaming();
+            ShowRecorderDetailLocked(rec_detail_id_);
+            break;
+        case kActRecNameMid: {
+            VoiceRecorder& vr = VoiceRecorder::GetInstance();
+            const auto st = vr.NamingState();
+            if (st == VoiceRecorder::NameState::kResult ||
+                st == VoiceRecorder::NameState::kFailed) {
+                vr.RetryNaming();
+                UpdateRecorderNamingUi();
+            }
+            break;
+        }
+        case kActRecNamePrimary: {
+            VoiceRecorder& vr = VoiceRecorder::GetInstance();
+            const auto st = vr.NamingState();
+            if (st == VoiceRecorder::NameState::kListening) {
+                vr.StopNaming();
+                UpdateRecorderNamingUi();
+            } else if (st == VoiceRecorder::NameState::kResult) {
+                vr.ConfirmNaming();
+                if (vr.NamingState() == VoiceRecorder::NameState::kIdle) {
+                    ShowRecorderDetailLocked(rec_detail_id_);
+                } else {
+                    UpdateRecorderNamingUi();
+                }
+            }
+            break;
+        }
         case kActPomoSettings:
             ShowPomoSettingsLocked();
             break;
@@ -3336,4 +3511,706 @@ void HomeUI::OnAlbumUploadPoll(lv_timer_t* timer) {
         self.album_count_ = n;
     }
     self.UpdateAlbumUploadStatusLocked();
+}
+
+// ======================= Voice recorder app =======================
+// Dark "phone recorder" look on the same 240x240 panel:
+//   list -> recording -> detail -> voice naming
+// The list shows up to 5 recent memos; tapping the red mic starts recording,
+// stopping lands on the detail page where playback, voice naming and delete
+// live. Bottom-edge swipe goes back one level (naming -> detail -> list ->
+// launcher), matching the pomodoro settings page.
+
+namespace {
+
+std::string RecClockText(uint32_t ms) {
+    const uint32_t sec = ms / 1000;
+    char buf[16];
+    if (sec >= 3600) {
+        snprintf(buf, sizeof(buf), "%u:%02u:%02u", static_cast<unsigned>(sec / 3600),
+                 static_cast<unsigned>((sec / 60) % 60), static_cast<unsigned>(sec % 60));
+    } else {
+        snprintf(buf, sizeof(buf), "%02u:%02u", static_cast<unsigned>(sec / 60),
+                 static_cast<unsigned>(sec % 60));
+    }
+    return buf;
+}
+
+std::string RecDateText(uint32_t ts) {
+    time_t t = static_cast<time_t>(ts);
+    struct tm tm_now;
+    localtime_r(&t, &tm_now);
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%02d-%02d %02d:%02d", tm_now.tm_mon + 1, tm_now.tm_mday,
+             tm_now.tm_hour, tm_now.tm_min);
+    return buf;
+}
+
+lv_obj_t* RecLabel(lv_obj_t* parent, const char* text, uint32_t color) {
+    lv_obj_t* label = lv_label_create(parent);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, &rec_ui_14, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+    lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE);
+    return label;
+}
+
+lv_obj_t* RecRound(lv_obj_t* parent, int size, uint32_t color) {
+    lv_obj_t* obj = lv_obj_create(parent);
+    lv_obj_set_size(obj, size, size);
+    lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(obj, 0, 0);
+    lv_obj_set_style_shadow_width(obj, 0, 0);
+    lv_obj_set_style_outline_width(obj, 0, 0);
+    lv_obj_set_style_pad_all(obj, 0, 0);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    return obj;
+}
+
+lv_obj_t* RecPill(lv_obj_t* parent, int x, int y, int w, int h, uint32_t bg) {
+    lv_obj_t* obj = lv_obj_create(parent);
+    lv_obj_set_size(obj, w, h);
+    lv_obj_set_pos(obj, x, y);
+    lv_obj_set_style_radius(obj, h / 2, 0);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(bg), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(obj, 0, 0);
+    lv_obj_set_style_shadow_width(obj, 0, 0);
+    lv_obj_set_style_outline_width(obj, 0, 0);
+    lv_obj_set_style_pad_all(obj, 0, 0);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    return obj;
+}
+
+void RecSetHidden(lv_obj_t* obj, bool hidden) {
+    if (obj == nullptr) {
+        return;
+    }
+    if (hidden) {
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+}  // namespace
+
+void HomeUI::BuildRecorder() {
+    // ---------------- list page ----------------
+    rec_list_screen_ = CreateScreen();
+    lv_obj_set_style_bg_color(rec_list_screen_, lv_color_hex(kRecBg), 0);
+    lv_obj_set_style_text_font(rec_list_screen_, &rec_ui_14, 0);
+
+    lv_obj_t* title = RecLabel(rec_list_screen_, "录音机", kRecText);
+    lv_obj_set_pos(title, 14, 8);
+
+    rec_storage_label_ = RecLabel(rec_list_screen_, "临时内存（重启清空）", kRecMuted);
+    lv_obj_set_pos(rec_storage_label_, 14, 26);
+    lv_obj_set_width(rec_storage_label_, 214);
+    lv_label_set_long_mode(rec_storage_label_, LV_LABEL_LONG_DOT);
+
+    for (int i = 0; i < kRecRows; ++i) {
+        lv_obj_t* row = lv_obj_create(rec_list_screen_);
+        lv_obj_set_size(row, 220, kRecRowH - 2);
+        lv_obj_set_pos(row, 10, kRecListY + i * kRecRowH);
+        lv_obj_set_style_radius(row, 9, 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(kRecCard), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(row, 0, 0);
+        lv_obj_set_style_shadow_width(row, 0, 0);
+        lv_obj_set_style_outline_width(row, 0, 0);
+        lv_obj_set_style_pad_all(row, 0, 0);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+
+        lv_obj_t* name = RecLabel(row, "", kRecText);
+        lv_obj_set_pos(name, 9, 3);
+        lv_obj_set_width(name, 108);
+        lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+
+        lv_obj_t* meta = RecLabel(row, "", kRecMuted);
+        lv_obj_set_width(meta, 96);
+        lv_label_set_long_mode(meta, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(meta, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_pos(meta, 116, 3);
+
+        rec_row_[i] = row;
+        rec_row_name_[i] = name;
+        rec_row_meta_[i] = meta;
+        RegisterHotspot(row, kActRecOpenItem, Page::kRecorderList, i, 0, 2);
+    }
+
+    rec_empty_label_ = RecLabel(rec_list_screen_, "还没有录音\n点右下角的按钮开始", kRecMuted);
+    lv_obj_set_style_text_align(rec_empty_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(rec_empty_label_, 200);
+    lv_obj_set_pos(rec_empty_label_, 20, 92);
+
+    rec_btn_record_ = RecRound(rec_list_screen_, 52, kRecAccent);
+    lv_obj_set_pos(rec_btn_record_, 176, 174);
+    rec_btn_record_icon_ = lv_label_create(rec_btn_record_);
+    lv_label_set_text(rec_btn_record_icon_, MATERIAL_SYMBOLS_MIC);
+    lv_obj_set_style_text_font(rec_btn_record_icon_, &font_material_symbols_30_4, 0);
+    lv_obj_set_style_text_color(rec_btn_record_icon_, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(rec_btn_record_icon_);
+    lv_obj_remove_flag(rec_btn_record_icon_, LV_OBJ_FLAG_CLICKABLE);
+    RegisterHotspot(rec_btn_record_, kActRecRecord, Page::kRecorderList, 0, 8, 8);
+
+    rec_count_label_ = RecLabel(rec_list_screen_, "", kRecMuted);
+    lv_obj_set_pos(rec_count_label_, 14, 188);
+    lv_obj_set_style_text_line_space(rec_count_label_, 2, 0);
+    AddSwipeUpLayer(rec_list_screen_, kRecHint);
+
+    // ---------------- recording page ----------------
+    rec_rec_screen_ = CreateScreen();
+    lv_obj_set_style_bg_color(rec_rec_screen_, lv_color_hex(kRecBg), 0);
+    lv_obj_set_style_text_font(rec_rec_screen_, &rec_ui_14, 0);
+
+    lv_obj_t* rec_title = RecLabel(rec_rec_screen_, "正在录音", kRecMuted);
+    lv_obj_align(rec_title, LV_ALIGN_TOP_MID, 0, 24);
+
+    rec_elapsed_label_ = lv_label_create(rec_rec_screen_);
+    lv_label_set_text(rec_elapsed_label_, "00:00");
+    lv_obj_set_style_text_font(rec_elapsed_label_, &font_noto_sans_basic_30_4, 0);
+    lv_obj_set_style_text_color(rec_elapsed_label_, lv_color_hex(kRecText), 0);
+    lv_obj_align(rec_elapsed_label_, LV_ALIGN_TOP_MID, 0, 46);
+    lv_obj_remove_flag(rec_elapsed_label_, LV_OBJ_FLAG_CLICKABLE);
+
+    for (int i = 0; i < kRecWaveBars; ++i) {
+        lv_obj_t* bar = lv_obj_create(rec_rec_screen_);
+        lv_obj_set_size(bar, 4, 4);
+        lv_obj_set_pos(bar, 42 + i * 8, kRecWaveBaseY - 4);
+        lv_obj_set_style_radius(bar, 2, 0);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(kRecAccent), 0);
+        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(bar, 0, 0);
+        lv_obj_set_style_shadow_width(bar, 0, 0);
+        lv_obj_set_style_outline_width(bar, 0, 0);
+        lv_obj_set_style_pad_all(bar, 0, 0);
+        lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+        rec_wave_bar_[i] = bar;
+    }
+
+    lv_obj_t* stop_hint = RecLabel(rec_rec_screen_, "再点一下停止并保存", kRecMuted);
+    lv_obj_align(stop_hint, LV_ALIGN_TOP_MID, 0, 154);
+
+    rec_stop_btn_ = RecRound(rec_rec_screen_, 56, kRecAccent);
+    lv_obj_set_pos(rec_stop_btn_, 92, 172);
+    lv_obj_t* stop_icon = lv_label_create(rec_stop_btn_);
+    lv_label_set_text(stop_icon, MATERIAL_SYMBOLS_STOP);
+    lv_obj_set_style_text_font(stop_icon, &font_material_symbols_30_4, 0);
+    lv_obj_set_style_text_color(stop_icon, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(stop_icon);
+    lv_obj_remove_flag(stop_icon, LV_OBJ_FLAG_CLICKABLE);
+    RegisterHotspot(rec_stop_btn_, kActRecStopRecord, Page::kRecorderRecording, 0, 10, 10);
+    AddSwipeUpLayer(rec_rec_screen_, kRecHint);
+
+    // ---------------- detail page ----------------
+    rec_detail_screen_ = CreateScreen();
+    lv_obj_set_style_bg_color(rec_detail_screen_, lv_color_hex(kRecBg), 0);
+    lv_obj_set_style_text_font(rec_detail_screen_, &rec_ui_14, 0);
+
+    lv_obj_t* back_btn = RecRound(rec_detail_screen_, 34, kRecCard);
+    lv_obj_set_pos(back_btn, 8, 4);
+    lv_obj_t* back_icon = lv_label_create(back_btn);
+    lv_label_set_text(back_icon, MATERIAL_SYMBOLS_ARROW_BACK);
+    lv_obj_set_style_text_font(back_icon, &font_material_symbols_20_4, 0);
+    lv_obj_set_style_text_color(back_icon, lv_color_hex(kRecText), 0);
+    lv_obj_center(back_icon);
+    lv_obj_remove_flag(back_icon, LV_OBJ_FLAG_CLICKABLE);
+    RegisterHotspot(back_btn, kActRecBack, Page::kRecorderDetail, 0, 6, 6);
+
+    lv_obj_t* detail_title = RecLabel(rec_detail_screen_, "录音详情", kRecMuted);
+    lv_obj_align(detail_title, LV_ALIGN_TOP_MID, 0, 12);
+
+    rec_detail_name_ = RecLabel(rec_detail_screen_, "--", kRecText);
+    lv_obj_set_pos(rec_detail_name_, 16, 44);
+    lv_obj_set_width(rec_detail_name_, 208);
+    lv_label_set_long_mode(rec_detail_name_, LV_LABEL_LONG_DOT);
+
+    rec_detail_meta_ = RecLabel(rec_detail_screen_, "", kRecMuted);
+    lv_obj_set_pos(rec_detail_meta_, 16, 68);
+
+    lv_obj_t* track = lv_obj_create(rec_detail_screen_);
+    lv_obj_set_size(track, kRecDetailTrackW, 4);
+    lv_obj_set_pos(track, 20, 102);
+    lv_obj_set_style_radius(track, 2, 0);
+    lv_obj_set_style_bg_color(track, lv_color_hex(kRecLine), 0);
+    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(track, 0, 0);
+    lv_obj_set_style_shadow_width(track, 0, 0);
+    lv_obj_set_style_outline_width(track, 0, 0);
+    lv_obj_set_style_pad_all(track, 0, 0);
+    lv_obj_remove_flag(track, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(track, LV_OBJ_FLAG_SCROLLABLE);
+    rec_progress_fill_ = lv_obj_create(track);
+    lv_obj_set_size(rec_progress_fill_, 0, 4);
+    lv_obj_set_pos(rec_progress_fill_, 0, 0);
+    lv_obj_set_style_radius(rec_progress_fill_, 2, 0);
+    lv_obj_set_style_bg_color(rec_progress_fill_, lv_color_hex(kRecAccent), 0);
+    lv_obj_set_style_bg_opa(rec_progress_fill_, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(rec_progress_fill_, 0, 0);
+    lv_obj_set_style_shadow_width(rec_progress_fill_, 0, 0);
+    lv_obj_set_style_outline_width(rec_progress_fill_, 0, 0);
+    lv_obj_set_style_pad_all(rec_progress_fill_, 0, 0);
+    lv_obj_remove_flag(rec_progress_fill_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(rec_progress_fill_, LV_OBJ_FLAG_SCROLLABLE);
+
+    rec_pos_label_ = RecLabel(rec_detail_screen_, "00:00", kRecMuted);
+    lv_obj_set_pos(rec_pos_label_, 20, 110);
+    rec_dur_label_ = RecLabel(rec_detail_screen_, "00:00", kRecMuted);
+    lv_obj_set_width(rec_dur_label_, 60);
+    lv_obj_set_style_text_align(rec_dur_label_, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_pos(rec_dur_label_, 160, 110);
+
+    lv_obj_t* play_btn = RecRound(rec_detail_screen_, 48, kRecText);
+    lv_obj_set_pos(play_btn, 96, 134);
+    rec_play_icon_ = lv_label_create(play_btn);
+    lv_label_set_text(rec_play_icon_, MATERIAL_SYMBOLS_PLAY_ARROW);
+    lv_obj_set_style_text_font(rec_play_icon_, &font_material_symbols_30_4, 0);
+    lv_obj_set_style_text_color(rec_play_icon_, lv_color_hex(kRecBg), 0);
+    lv_obj_center(rec_play_icon_);
+    lv_obj_remove_flag(rec_play_icon_, LV_OBJ_FLAG_CLICKABLE);
+    RegisterHotspot(play_btn, kActRecPlayPause, Page::kRecorderDetail, 0, 10, 10);
+
+    lv_obj_t* rename_btn = RecPill(rec_detail_screen_, 16, 192, 96, 32, kRecCard);
+    lv_obj_t* rename_label = RecLabel(rename_btn, "语音命名", kRecText);
+    lv_obj_center(rename_label);
+    RegisterHotspot(rename_btn, kActRecRename, Page::kRecorderDetail, 0, 4, 6);
+
+    rec_delete_btn_ = RecPill(rec_detail_screen_, 128, 192, 96, 32, kRecDangerBg);
+    rec_delete_label_ = RecLabel(rec_delete_btn_, "删除", kRecDangerText);
+    lv_obj_center(rec_delete_label_);
+    RegisterHotspot(rec_delete_btn_, kActRecDelete, Page::kRecorderDetail, 0, 4, 6);
+    AddSwipeUpLayer(rec_detail_screen_, kRecHint);
+
+    // ---------------- voice naming page ----------------
+    rec_name_screen_ = CreateScreen();
+    lv_obj_set_style_bg_color(rec_name_screen_, lv_color_hex(kRecBg), 0);
+    lv_obj_set_style_text_font(rec_name_screen_, &rec_ui_14, 0);
+
+    lv_obj_t* name_title = RecLabel(rec_name_screen_, "语音命名", kRecMuted);
+    lv_obj_align(name_title, LV_ALIGN_TOP_MID, 0, 18);
+
+    rec_name_disc_ = RecRound(rec_name_screen_, 64, kRecCard);
+    lv_obj_set_pos(rec_name_disc_, 88, 42);
+    lv_obj_t* name_mic = lv_label_create(rec_name_disc_);
+    lv_label_set_text(name_mic, MATERIAL_SYMBOLS_MIC);
+    lv_obj_set_style_text_font(name_mic, &font_material_symbols_30_4, 0);
+    lv_obj_set_style_text_color(name_mic, lv_color_hex(kRecAccent), 0);
+    lv_obj_center(name_mic);
+    lv_obj_remove_flag(name_mic, LV_OBJ_FLAG_CLICKABLE);
+
+    rec_name_status_ = RecLabel(rec_name_screen_, "请说出录音名称", kRecText);
+    lv_obj_set_width(rec_name_status_, 220);
+    lv_obj_set_style_text_align(rec_name_status_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_pos(rec_name_status_, 10, 112);
+
+    rec_name_result_ = RecLabel(rec_name_screen_, "", kRecMuted);
+    lv_obj_set_width(rec_name_result_, 216);
+    lv_obj_set_style_text_align(rec_name_result_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(rec_name_result_, LV_LABEL_LONG_WRAP);
+    lv_obj_set_pos(rec_name_result_, 12, 134);
+
+    rec_name_cancel_btn_ = RecPill(rec_name_screen_, 12, 192, 64, 34, kRecCard);
+    lv_obj_t* cancel_label = RecLabel(rec_name_cancel_btn_, "取消", kRecMuted);
+    lv_obj_center(cancel_label);
+    RegisterHotspot(rec_name_cancel_btn_, kActRecNameCancel, Page::kRecorderName, 0, 6, 6);
+
+    rec_name_mid_btn_ = RecPill(rec_name_screen_, 86, 192, 68, 34, kRecCard);
+    rec_name_mid_label_ = RecLabel(rec_name_mid_btn_, "重说", kRecText);
+    lv_obj_center(rec_name_mid_label_);
+    lv_obj_add_flag(rec_name_mid_btn_, LV_OBJ_FLAG_HIDDEN);
+    RegisterHotspot(rec_name_mid_btn_, kActRecNameMid, Page::kRecorderName, 0, 6, 6);
+
+    rec_name_primary_btn_ = RecPill(rec_name_screen_, 160, 192, 68, 34, kRecAccent);
+    rec_name_primary_label_ = RecLabel(rec_name_primary_btn_, "说完了", kRecText);
+    lv_obj_center(rec_name_primary_label_);
+    RegisterHotspot(rec_name_primary_btn_, kActRecNamePrimary, Page::kRecorderName, 0, 6, 6);
+    AddSwipeUpLayer(rec_name_screen_, kRecHint);
+}
+
+void HomeUI::StartRecorderUiTimer() {
+    if (rec_ui_timer_ == nullptr) {
+        rec_ui_timer_ = lv_timer_create(OnRecorderUiTimer, 150, nullptr);
+    }
+}
+
+void HomeUI::StopRecorderUiTimer() {
+    if (rec_ui_timer_ != nullptr) {
+        lv_timer_delete(rec_ui_timer_);
+        rec_ui_timer_ = nullptr;
+    }
+}
+
+void HomeUI::OnRecorderUiTimer(lv_timer_t* timer) {
+    (void)timer;
+    HomeUI& self = GetInstance();
+    VoiceRecorder::GetInstance().Tick();
+    if (self.active_page_ == Page::kRecorderRecording) {
+        self.UpdateRecorderRecordingUi();
+    } else if (self.active_page_ == Page::kRecorderDetail) {
+        self.UpdateRecorderDetailUi();
+    } else if (self.active_page_ == Page::kRecorderName) {
+        self.UpdateRecorderNamingUi();
+    }
+}
+
+void HomeUI::ShowRecorderLocked() {
+    LeaveAlbumIfNeededLocked();
+    RememberLauncherScroll();
+    DisarmRecorderDelete();
+    rec_detail_id_.clear();
+    active_page_ = Page::kRecorderList;
+    if (on_wake_) {
+        on_wake_();
+    }
+    if (on_recorder_enter_) {
+        on_recorder_enter_();
+    }
+    VoiceRecorder::GetInstance().BeginSession();
+    RefreshRecorderListLocked();
+    if (rec_list_screen_ != nullptr) {
+        lv_screen_load(rec_list_screen_);
+    }
+    StartRecorderUiTimer();
+}
+
+void HomeUI::LeaveRecorderIfNeededLocked() {
+    if (!IsRecorderActive()) {
+        return;
+    }
+    VoiceRecorder& vr = VoiceRecorder::GetInstance();
+    vr.StopPlayback();
+    vr.CancelNaming();
+    if (vr.IsRecording()) {
+        vr.StopRecording();
+    }
+    DisarmRecorderDelete();
+    StopRecorderUiTimer();
+    if (on_recorder_exit_) {
+        on_recorder_exit_();
+    }
+}
+
+void HomeUI::ShowRecorderListLocked() {
+    VoiceRecorder::GetInstance().StopPlayback();
+    DisarmRecorderDelete();
+    active_page_ = Page::kRecorderList;
+    RefreshRecorderListLocked();
+    if (rec_list_screen_ != nullptr) {
+        lv_screen_load(rec_list_screen_);
+    }
+    StartRecorderUiTimer();
+}
+
+void HomeUI::ShowRecorderRecordingLocked() {
+    active_page_ = Page::kRecorderRecording;
+    if (rec_elapsed_label_ != nullptr) {
+        lv_label_set_text(rec_elapsed_label_, "00:00");
+    }
+    for (int i = 0; i < kRecWaveBars; ++i) {
+        if (rec_wave_bar_[i] != nullptr) {
+            lv_obj_set_height(rec_wave_bar_[i], 4);
+            lv_obj_set_y(rec_wave_bar_[i], kRecWaveBaseY - 4);
+        }
+    }
+    if (rec_rec_screen_ != nullptr) {
+        lv_screen_load(rec_rec_screen_);
+    }
+    StartRecorderUiTimer();
+    UpdateRecorderRecordingUi();
+}
+
+void HomeUI::ShowRecorderDetailLocked(const std::string& id) {
+    if (id.empty()) {
+        ShowRecorderListLocked();
+        return;
+    }
+    rec_detail_id_ = id;
+    DisarmRecorderDelete();
+    active_page_ = Page::kRecorderDetail;
+    RefreshRecorderDetailLocked();
+    if (rec_detail_screen_ != nullptr) {
+        lv_screen_load(rec_detail_screen_);
+    }
+    StartRecorderUiTimer();
+}
+
+void HomeUI::ShowRecorderNameLocked() {
+    active_page_ = Page::kRecorderName;
+    rec_name_last_state_ = VoiceRecorder::NameState::kIdle;
+    rec_name_pulse_ = 0;
+    if (rec_name_screen_ != nullptr) {
+        lv_screen_load(rec_name_screen_);
+    }
+    StartRecorderUiTimer();
+    UpdateRecorderNamingUi();
+}
+
+void HomeUI::StartRecorderNamingForDetail() {
+    if (rec_detail_id_.empty()) {
+        return;
+    }
+    VoiceRecorder& vr = VoiceRecorder::GetInstance();
+    vr.StopPlayback();
+    DisarmRecorderDelete();
+    vr.StartNaming(rec_detail_id_);
+    ShowRecorderNameLocked();
+}
+
+void HomeUI::FinishRecordingLocked() {
+    VoiceRecorder& vr = VoiceRecorder::GetInstance();
+    const bool saved = vr.StopRecording();
+    if (saved && !vr.LastSavedId().empty()) {
+        rec_detail_id_ = vr.LastSavedId();
+        DisarmRecorderDelete();
+        active_page_ = Page::kRecorderDetail;
+        RefreshRecorderDetailLocked();
+        if (rec_detail_screen_ != nullptr) {
+            lv_screen_load(rec_detail_screen_);
+        }
+    } else {
+        active_page_ = Page::kRecorderList;
+        RefreshRecorderListLocked();
+        if (rec_list_screen_ != nullptr) {
+            lv_screen_load(rec_list_screen_);
+        }
+    }
+    StartRecorderUiTimer();
+}
+
+void HomeUI::DisarmRecorderDelete() {
+    rec_delete_armed_ = false;
+    rec_delete_arm_us_ = 0;
+    if (rec_delete_label_ != nullptr) {
+        lv_label_set_text(rec_delete_label_, "删除");
+        lv_obj_set_style_text_color(rec_delete_label_, lv_color_hex(kRecDangerText), 0);
+    }
+    if (rec_delete_btn_ != nullptr) {
+        lv_obj_set_style_bg_color(rec_delete_btn_, lv_color_hex(kRecDangerBg), 0);
+    }
+}
+
+void HomeUI::UpdateRecorderStorageLocked() {
+    if (rec_storage_label_ == nullptr) {
+        return;
+    }
+    VoiceRecorder& vr = VoiceRecorder::GetInstance();
+    uint64_t total = 0;
+    uint64_t free_bytes = 0;
+    vr.GetStorageBytes(&total, &free_bytes);
+    char buf[64];
+    if (vr.UsingSd()) {
+        const unsigned long long free_mb = free_bytes / (1024ULL * 1024ULL);
+        if (free_mb >= 1) {
+            snprintf(buf, sizeof(buf), "TF卡 剩余 %lluMB", free_mb);
+        } else {
+            snprintf(buf, sizeof(buf), "TF卡 剩余 %lluKB",
+                     static_cast<unsigned long long>(free_bytes / 1024ULL));
+        }
+    } else {
+        snprintf(buf, sizeof(buf), "未插卡 · 临时内存（重启清空）");
+    }
+    lv_label_set_text(rec_storage_label_, buf);
+}
+
+void HomeUI::RefreshRecorderListLocked() {
+    VoiceRecorder& vr = VoiceRecorder::GetInstance();
+    rec_list_items_ = vr.Snapshot();
+    UpdateRecorderStorageLocked();
+    const int n = static_cast<int>(rec_list_items_.size());
+    for (int i = 0; i < kRecRows; ++i) {
+        lv_obj_t* row = rec_row_[i];
+        if (row == nullptr) {
+            continue;
+        }
+        if (i < n) {
+            const RecordingItem& it = rec_list_items_[i];
+            if (rec_row_name_[i] != nullptr) {
+                lv_label_set_text(rec_row_name_[i], it.name.c_str());
+            }
+            if (rec_row_meta_[i] != nullptr) {
+                std::string meta = RecDateText(it.created_ts) + " · " + RecClockText(it.duration_ms);
+                lv_label_set_text(rec_row_meta_[i], meta.c_str());
+            }
+            RecSetHidden(row, false);
+        } else {
+            RecSetHidden(row, true);
+        }
+    }
+    RecSetHidden(rec_empty_label_, n != 0);
+    if (rec_count_label_ != nullptr) {
+        char buf[64];
+        if (n == 0) {
+            buf[0] = '\0';
+        } else if (n > kRecRows) {
+            snprintf(buf, sizeof(buf), "共 %d 条\n仅显示最近 %d 条", n, kRecRows);
+        } else {
+            snprintf(buf, sizeof(buf), "共 %d 条", n);
+        }
+        lv_label_set_text(rec_count_label_, buf);
+    }
+}
+
+void HomeUI::RefreshRecorderDetailLocked() {
+    VoiceRecorder& vr = VoiceRecorder::GetInstance();
+    RecordingItem item;
+    const bool ok = vr.GetItem(rec_detail_id_, &item);
+    if (rec_detail_name_ != nullptr) {
+        lv_label_set_text(rec_detail_name_, ok ? item.name.c_str() : "--");
+    }
+    if (rec_detail_meta_ != nullptr) {
+        if (ok) {
+            std::string meta = RecDateText(item.created_ts) + " · " + RecClockText(item.duration_ms);
+            lv_label_set_text(rec_detail_meta_, meta.c_str());
+        } else {
+            lv_label_set_text(rec_detail_meta_, "");
+        }
+    }
+    rec_detail_duration_ms_ = ok ? item.duration_ms : 0;
+    DisarmRecorderDelete();
+    UpdateRecorderDetailUi();
+}
+
+void HomeUI::UpdateRecorderDetailUi() {
+    VoiceRecorder& vr = VoiceRecorder::GetInstance();
+    if (rec_detail_id_.empty()) {
+        return;
+    }
+    if (rec_delete_armed_ && (esp_timer_get_time() - rec_delete_arm_us_) > 3000 * 1000) {
+        DisarmRecorderDelete();
+    }
+    const bool mine = vr.PlayingId() == rec_detail_id_;
+    const bool playing = mine && vr.IsPlaying();
+    const bool paused = playing && vr.IsPaused();
+    uint32_t dur = mine ? vr.PlaybackDurationMs() : 0;
+    if (dur == 0) {
+        dur = rec_detail_duration_ms_;
+    }
+    uint32_t pos = mine ? vr.PlaybackPositionMs() : 0;
+    if (pos > dur) {
+        pos = dur;
+    }
+    if (rec_play_icon_ != nullptr) {
+        lv_label_set_text(rec_play_icon_,
+                          (playing && !paused) ? MATERIAL_SYMBOLS_PAUSE : MATERIAL_SYMBOLS_PLAY_ARROW);
+    }
+    if (rec_progress_fill_ != nullptr) {
+        const int w = dur > 0 ? static_cast<int>((static_cast<uint64_t>(pos) * kRecDetailTrackW) / dur) : 0;
+        lv_obj_set_width(rec_progress_fill_, w);
+    }
+    if (rec_pos_label_ != nullptr) {
+        lv_label_set_text(rec_pos_label_, RecClockText(pos).c_str());
+    }
+    if (rec_dur_label_ != nullptr) {
+        lv_label_set_text(rec_dur_label_, RecClockText(dur).c_str());
+    }
+}
+
+void HomeUI::UpdateRecorderRecordingUi() {
+    VoiceRecorder& vr = VoiceRecorder::GetInstance();
+    if (!vr.IsRecording()) {
+        if (active_page_ == Page::kRecorderRecording) {
+            active_page_ = Page::kRecorderList;
+            RefreshRecorderListLocked();
+            if (rec_list_screen_ != nullptr) {
+                lv_screen_load(rec_list_screen_);
+            }
+        }
+        return;
+    }
+    const uint32_t elapsed = vr.RecordingElapsedMs();
+    const uint32_t limit = vr.RecordingLimitMs();
+    if (rec_elapsed_label_ != nullptr) {
+        lv_label_set_text(rec_elapsed_label_, RecClockText(elapsed).c_str());
+    }
+    if (limit > 0 && elapsed >= limit) {
+        FinishRecordingLocked();
+        return;
+    }
+    uint8_t levels[kRecWaveBars];
+    vr.GetRecordingLevels(levels, kRecWaveBars);
+    for (int i = 0; i < kRecWaveBars; ++i) {
+        if (rec_wave_bar_[i] == nullptr) {
+            continue;
+        }
+        const int h = 4 + static_cast<int>(levels[i]) * (kRecWaveMaxH - 4) / 100;
+        lv_obj_set_height(rec_wave_bar_[i], h);
+        lv_obj_set_y(rec_wave_bar_[i], kRecWaveBaseY - h);
+    }
+}
+
+void HomeUI::UpdateRecorderNamingUi() {
+    VoiceRecorder& vr = VoiceRecorder::GetInstance();
+    const VoiceRecorder::NameState st = vr.NamingState();
+    if (st == VoiceRecorder::NameState::kIdle) {
+        return;
+    }
+    if (rec_name_disc_ != nullptr) {
+        const bool pulsing = (st == VoiceRecorder::NameState::kListening ||
+                              st == VoiceRecorder::NameState::kRecognizing);
+        if (pulsing) {
+            rec_name_pulse_ ^= 1;
+            lv_obj_set_style_bg_color(rec_name_disc_,
+                                      lv_color_hex(rec_name_pulse_ ? kRecCardHi : kRecCard), 0);
+        } else {
+            lv_obj_set_style_bg_color(rec_name_disc_, lv_color_hex(kRecCard), 0);
+        }
+    }
+    if (st == rec_name_last_state_) {
+        return;
+    }
+    rec_name_last_state_ = st;
+
+    const char* status = "";
+    const char* mid = "重说";
+    const char* primary = "说完了";
+    bool mid_visible = false;
+    bool primary_visible = false;
+    std::string result;
+    switch (st) {
+        case VoiceRecorder::NameState::kListening:
+            status = "请说出录音名称";
+            primary = "说完了";
+            primary_visible = true;
+            break;
+        case VoiceRecorder::NameState::kRecognizing:
+            status = "正在识别…";
+            break;
+        case VoiceRecorder::NameState::kResult:
+            status = "识别结果";
+            result = vr.NamingText();
+            mid = "重说";
+            mid_visible = true;
+            primary = "确定";
+            primary_visible = true;
+            break;
+        case VoiceRecorder::NameState::kFailed:
+            status = "没听清，再说一次";
+            mid = "重试";
+            mid_visible = true;
+            break;
+        default:
+            break;
+    }
+    if (rec_name_status_ != nullptr) {
+        lv_label_set_text(rec_name_status_, status);
+    }
+    if (rec_name_result_ != nullptr) {
+        lv_label_set_text(rec_name_result_, result.c_str());
+    }
+    if (rec_name_mid_label_ != nullptr) {
+        lv_label_set_text(rec_name_mid_label_, mid);
+    }
+    if (rec_name_primary_label_ != nullptr) {
+        lv_label_set_text(rec_name_primary_label_, primary);
+    }
+    RecSetHidden(rec_name_mid_btn_, !mid_visible);
+    RecSetHidden(rec_name_primary_btn_, !primary_visible);
 }

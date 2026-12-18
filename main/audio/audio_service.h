@@ -52,6 +52,7 @@
 #define AS_EVENT_WAKE_WORD_RUNNING (1 << 1)
 #define AS_EVENT_AUDIO_PROCESSOR_RUNNING (1 << 2)
 #define AS_EVENT_AUDIO_INPUT_STOP_REQUEST (1 << 4)
+#define AS_EVENT_RECORDING_RUNNING (1 << 5)
 
 #define AS_OPUS_GET_FRAME_DRU_ENUM(duration_ms)                  \
     ((duration_ms) == 5     ? ESP_OPUS_ENC_FRAME_DURATION_5_MS   \
@@ -146,6 +147,9 @@ public:
     std::unique_ptr<AudioStreamPacket> PopPacketFromSendQueue();
     void PlaySound(const std::string_view& sound);
     bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);
+    // Local microphone capture for the voice recorder: 16 kHz mono, 60 ms frames.
+    void StartPcmCapture(std::function<void(const int16_t* pcm, size_t samples)> callback);
+    void StopPcmCapture();
     void ResetDecoder();
     void SetModelsList(srmodel_list_t* models_list);
 
@@ -158,6 +162,8 @@ private:
     void* opus_decoder_ = nullptr;
     std::mutex decoder_mutex_;
     std::mutex input_resampler_mutex_;
+    std::mutex pcm_capture_mutex_;
+    std::function<void(const int16_t* pcm, size_t samples)> pcm_capture_cb_;
     esp_ae_rate_cvt_handle_t input_resampler_ = nullptr;
     esp_ae_rate_cvt_handle_t output_resampler_ = nullptr;
 

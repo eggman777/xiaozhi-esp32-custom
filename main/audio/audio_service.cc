@@ -242,7 +242,8 @@ bool AudioService::ReadAudioData(std::vector<int16_t>& data, int sample_rate, in
 void AudioService::AudioInputTask() {
     constexpr EventBits_t kAudioInputActiveBits = AS_EVENT_AUDIO_TESTING_RUNNING |
                                                   AS_EVENT_WAKE_WORD_RUNNING |
-                                                  AS_EVENT_AUDIO_PROCESSOR_RUNNING;
+                                                  AS_EVENT_AUDIO_PROCESSOR_RUNNING |
+                                                  AS_EVENT_RECORDING_RUNNING;
 
     while (true) {
         EventBits_t bits = xEventGroupWaitBits(
@@ -304,6 +305,31 @@ void AudioService::AudioInputTask() {
                 PushTaskToEncodeQueue(kAudioTaskTypeEncodeToTestingQueue, std::move(data));
                 continue;
             }
+        }
+
+        /* Local recorder capture: raw microphone PCM, 16 kHz mono, 60 ms per callback. */
+        if (bits & AS_EVENT_RECORDING_RUNNING) {
+            constexpr int kRecSamples = 16000 * OPUS_FRAME_DURATION_MS / 1000;
+            std::vector<int16_t> data;
+            if (ReadAudioData(data, 16000, kRecSamples)) {
+                if (codec_->input_channels() == 2) {
+                    const size_t frames = std::min(data.size() / 2, static_cast<size_t>(kRecSamples));
+                    std::vector<int16_t> mono(frames);
+                    for (size_t i = 0; i < frames; ++i) {
+                        mono[i] = data[i * 2];  // channel 0 = microphone
+                    }
+                    data = std::move(mono);
+                } else if (data.size() > static_cast<size_t>(kRecSamples)) {
+                    data.resize(kRecSamples);
+                }
+                std::lock_guard<std::mutex> lock(pcm_capture_mutex_);
+                if (pcm_capture_cb_ && !data.empty()) {
+                    pcm_capture_cb_(data.data(), data.size());
+                }
+                continue;
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
         }
 
         /* Feed the selected audio engine */
@@ -797,6 +823,31 @@ bool AudioService::IsIdle() {
 bool AudioService::IsPlaybackIdle() {
     std::lock_guard<std::mutex> lock(audio_queue_mutex_);
     return IsPlaybackDrainedLocked();
+}
+
+void AudioService::StartPcmCapture(std::function<void(const int16_t*, size_t)> callback) {
+    xEventGroupClearBits(event_group_, AS_EVENT_RECORDING_RUNNING);
+    {
+        std::lock_guard<std::mutex> lock(pcm_capture_mutex_);
+        pcm_capture_cb_ = std::move(callback);
+    }
+    EnableVoiceProcessing(false);
+    EnableWakeWordDetection(false);
+    audio_input_need_warmup_ = false;
+    {
+        std::lock_guard<std::mutex> lock(input_resampler_mutex_);
+        if (input_resampler_ != nullptr) {
+            esp_ae_rate_cvt_reset(input_resampler_);
+        }
+    }
+    xEventGroupSetBits(event_group_, AS_EVENT_RECORDING_RUNNING);
+}
+
+void AudioService::StopPcmCapture() {
+    xEventGroupClearBits(event_group_, AS_EVENT_RECORDING_RUNNING);
+    // Wait for an in-flight callback to return so the caller can release its state.
+    std::lock_guard<std::mutex> lock(pcm_capture_mutex_);
+    pcm_capture_cb_ = nullptr;
 }
 
 void AudioService::ResetDecoder() {

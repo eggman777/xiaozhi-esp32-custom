@@ -22,8 +22,10 @@ set(SOURCES "audio/audio_codec.cc"
             "display/home_ui.cc"
             "display/photo_album.cc"
             "display/album_upload.cc"
+            "display/voice_recorder.cc"
             "assets/fonts/pomo_ui_12.c"
             "assets/fonts/album_ui_14.c"
+            "assets/fonts/rec_ui_14.c"
             "assets/fonts/clock_digits_68.c"
             "assets/fonts/launcher_time_32.c"
             "assets/photos/album_demo_01.c"
@@ -1215,6 +1217,8 @@ endif()
 if(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_1_54)
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA
         esp_http_server
+        esp_driver_sdmmc
+        sdmmc
     )
 endif()
 # 九川 ESP32-S3 板载 TF 卡走 SDMMC 1-bit 模式

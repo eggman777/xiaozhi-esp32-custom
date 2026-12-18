@@ -9,6 +9,7 @@
 #include <string>
 #include <mutex>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <functional>
 #include <cstdint>
@@ -119,6 +120,15 @@ public:
 
     void Reboot();
     void WakeWordInvoke(const std::string& wake_word);
+
+    // Voice recorder app hooks. Recorder mode pauses the wake word / AI chat.
+    void EnterRecorderMode();
+    void ExitRecorderMode();
+    // Voice naming: run one ASR-only turn over the cloud protocol and deliver
+    // the recognized text to cb (never called when nothing was recognized).
+    void StartVoiceNaming(std::function<void(const std::string&)> cb);
+    void StopVoiceNaming();
+    void CancelVoiceNaming();
     bool UpgradeFirmware(const std::string& url, const std::string& version = "");
     bool CanEnterSleepMode();
     void SendMcpMessage(const std::string& payload);
@@ -163,6 +173,11 @@ private:
     bool aborted_ = false;
     bool assets_version_checked_ = false;
     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
+    // Voice naming (recorder): this turn only waits for the cloud STT result
+    // and swallows any TTS/LLM reply while asr_only_ is set.
+    bool asr_only_ = false;
+    bool asr_result_pending_ = false;
+    std::function<void(const std::string&)> asr_callback_;
     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
     int clock_ticks_ = 0;
     TaskHandle_t activation_task_handle_ = nullptr;

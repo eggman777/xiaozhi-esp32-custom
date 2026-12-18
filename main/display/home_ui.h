@@ -7,6 +7,10 @@
 #include <freertos/task.h>
 
 #include <functional>
+#include <string>
+#include <vector>
+
+#include "voice_recorder.h"
 
 class Display;
 
@@ -45,6 +49,7 @@ public:
     void ShowPomodoro();
     void ShowWater();
     void ShowAlbum();
+    void ShowRecorder();
     void SetReturnHomeCallback(std::function<void()> cb);
     void ReturnHomeFromGesture();
 
@@ -60,6 +65,10 @@ public:
     // Application uses this to keep the screen lit and suppress auto power-off.
     bool IsAlbumActive() const;
 
+    // True while any recorder page (list / recording / detail / naming) is on
+    // screen. Keeps the device awake and the wake word paused.
+    bool IsRecorderActive() const;
+
     // Called when a phase finishes, so the app layer can play the local chime
     // without HomeUI depending on Application.
     void SetChimeCallback(std::function<void()> cb);
@@ -67,6 +76,10 @@ public:
     // Called when a countdown starts/resumes, to wake the device if the screen
     // was already dimmed before the session began.
     void SetWakeCallback(std::function<void()> cb);
+
+    // Recorder app lifecycle: enter pauses wake word / AI chat, exit restores.
+    void SetRecorderEnterCallback(std::function<void()> cb);
+    void SetRecorderExitCallback(std::function<void()> cb);
 
 private:
     HomeUI() = default;
@@ -78,7 +91,8 @@ private:
     // Which interactive screen is currently visible. The global input router
     // uses this so clicks only hit widgets on the active page, and swipe-to-
     // return works on every level-2 page (including the busy AI chat screen).
-    enum class Page { kLauncher, kAi, kClock, kPomodoro, kPomoSettings, kWater, kAlbum };
+    enum class Page { kLauncher, kAi, kClock, kPomodoro, kPomoSettings, kWater, kAlbum,
+                      kRecorderList, kRecorderRecording, kRecorderDetail, kRecorderName };
 
     // A clickable region resolved by absolute coordinates, independent of
     // LVGL's object hit-testing (which proved unreliable on this panel).
@@ -90,7 +104,7 @@ private:
         int expand_x;        // invisible hit-area padding (bigger touch target)
         int expand_y;        // without changing the visual size of the button
     };
-    static constexpr int kMaxHotspots = 24;
+    static constexpr int kMaxHotspots = 40;
 
     struct Durations {
         int focus_min = 25;
@@ -108,7 +122,7 @@ private:
 
     // launcher micro-interactions (press sink/bounce, staggered entrance,
     // hint-bar breathing). All of them only repaint tile-sized regions.
-    static constexpr int kLauncherTileCount = 5;
+    static constexpr int kLauncherTileCount = 6;
     void StartLauncherEntrance();
     void PrepareLauncherTilesHidden();
     void FinishLauncherEntrance();
@@ -222,6 +236,27 @@ private:
     void HandleAiTap(int x, int y);
     // Pops one navigation level: settings -> pomodoro, anything else -> launcher.
     void GoBackFromGesture();
+
+    // ---- recorder app ----
+    void BuildRecorder();
+    void ShowRecorderLocked();
+    void ShowRecorderListLocked();
+    void ShowRecorderDetailLocked(const std::string& id);
+    void ShowRecorderRecordingLocked();
+    void ShowRecorderNameLocked();
+    void LeaveRecorderIfNeededLocked();
+    void StartRecorderUiTimer();
+    void StopRecorderUiTimer();
+    void RefreshRecorderListLocked();
+    void UpdateRecorderStorageLocked();
+    void RefreshRecorderDetailLocked();
+    void UpdateRecorderDetailUi();
+    void UpdateRecorderRecordingUi();
+    void UpdateRecorderNamingUi();
+    void FinishRecordingLocked();
+    void StartRecorderNamingForDetail();
+    void DisarmRecorderDelete();
+    static void OnRecorderUiTimer(lv_timer_t* timer);
     void RegisterHotspot(lv_obj_t* obj, int action, Page page, int data = 0,
                          int expand_x = 8, int expand_y = 8);
     // Returns the index of the hotspot a touch point should activate, or -1.
@@ -260,6 +295,54 @@ private:
     esp_timer_handle_t pomo_timer_ = nullptr;
     std::function<void()> on_chime_;
     std::function<void()> on_wake_;
+    std::function<void()> on_recorder_enter_;
+    std::function<void()> on_recorder_exit_;
+
+    // recorder app
+    lv_obj_t* rec_list_screen_ = nullptr;
+    lv_obj_t* rec_rec_screen_ = nullptr;
+    lv_obj_t* rec_detail_screen_ = nullptr;
+    lv_obj_t* rec_name_screen_ = nullptr;
+    lv_obj_t* rec_storage_label_ = nullptr;
+    lv_obj_t* rec_empty_label_ = nullptr;
+    lv_obj_t* rec_count_label_ = nullptr;
+    static constexpr int kRecRows = 5;
+    lv_obj_t* rec_row_[kRecRows] = {};
+    lv_obj_t* rec_row_name_[kRecRows] = {};
+    lv_obj_t* rec_row_meta_[kRecRows] = {};
+    std::vector<RecordingItem> rec_list_items_;
+    lv_obj_t* rec_btn_record_ = nullptr;
+    lv_obj_t* rec_btn_record_icon_ = nullptr;
+    // recording page
+    lv_obj_t* rec_elapsed_label_ = nullptr;
+    static constexpr int kRecWaveBars = 20;
+    lv_obj_t* rec_wave_bar_[kRecWaveBars] = {};
+    lv_obj_t* rec_stop_btn_ = nullptr;
+    // detail page
+    lv_obj_t* rec_detail_name_ = nullptr;
+    lv_obj_t* rec_detail_meta_ = nullptr;
+    lv_obj_t* rec_progress_fill_ = nullptr;
+    lv_obj_t* rec_pos_label_ = nullptr;
+    lv_obj_t* rec_dur_label_ = nullptr;
+    lv_obj_t* rec_play_icon_ = nullptr;
+    lv_obj_t* rec_delete_btn_ = nullptr;
+    lv_obj_t* rec_delete_label_ = nullptr;
+    std::string rec_detail_id_;
+    uint32_t rec_detail_duration_ms_ = 0;
+    bool rec_delete_armed_ = false;
+    int64_t rec_delete_arm_us_ = 0;
+    // naming page
+    lv_obj_t* rec_name_disc_ = nullptr;
+    lv_obj_t* rec_name_status_ = nullptr;
+    lv_obj_t* rec_name_result_ = nullptr;
+    lv_obj_t* rec_name_cancel_btn_ = nullptr;
+    lv_obj_t* rec_name_mid_btn_ = nullptr;
+    lv_obj_t* rec_name_mid_label_ = nullptr;
+    lv_obj_t* rec_name_primary_btn_ = nullptr;
+    lv_obj_t* rec_name_primary_label_ = nullptr;
+    VoiceRecorder::NameState rec_name_last_state_ = VoiceRecorder::NameState::kIdle;
+    int rec_name_pulse_ = 0;
+    lv_timer_t* rec_ui_timer_ = nullptr;
 
     // launcher scrolling viewport (vertical grid of app tiles)
     lv_obj_t* launcher_view_ = nullptr;
