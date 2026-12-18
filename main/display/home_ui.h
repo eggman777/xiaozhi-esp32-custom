@@ -105,6 +105,7 @@ private:
     // hint-bar breathing). All of them only repaint tile-sized regions.
     static constexpr int kLauncherTileCount = 4;
     void StartLauncherEntrance();
+    void PrepareLauncherTilesHidden();
     void FinishLauncherEntrance();
     void StartLauncherHintBreathing();
     void StopLauncherHintBreathing();
@@ -223,6 +224,7 @@ private:
     int launcher_saved_scroll_ = 0; // scroll_y when leaving the launcher for an app
     LauncherTileParts launcher_tiles_[kLauncherTileCount];
     int launcher_pressed_tile_ = -1;   // -1 when no tile is held down
+    bool launcher_tiles_hidden_ = false; // tiles are parked at the entrance start state
     lv_obj_t* launcher_hint_ = nullptr; // swipe-up bar of the launcher screen
     lv_timer_t* launcher_open_timer_ = nullptr; // delays app opening for the bounce
     int launcher_pending_action_ = 0;
