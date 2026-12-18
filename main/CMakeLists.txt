@@ -21,7 +21,9 @@ set(SOURCES "audio/audio_codec.cc"
             "display/eye_face.cc"
             "display/home_ui.cc"
             "display/photo_album.cc"
+            "display/album_upload.cc"
             "assets/fonts/pomo_ui_12.c"
+            "assets/fonts/album_ui_14.c"
             "assets/fonts/clock_digits_68.c"
             "assets/fonts/launcher_time_32.c"
             "assets/photos/album_demo_01.c"
@@ -1209,11 +1211,10 @@ if(CONFIG_BOARD_TYPE_ESP32_P4_FUNCTION_EV_BOARD)
         sdmmc
     )
 endif()
-# Waveshare ESP32-S3-Touch-LCD-1.54 的 TF 卡走 SDMMC 4-bit（相册 App 用）
+# Waveshare ESP32-S3-Touch-LCD-1.54 相册 App 的 Wi-Fi 传图服务（HTTP server + station/AP 回退）
 if(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_1_54)
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA
-        esp_driver_sdmmc
-        sdmmc
+        esp_http_server
     )
 endif()
 # 九川 ESP32-S3 板载 TF 卡走 SDMMC 1-bit 模式

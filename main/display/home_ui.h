@@ -165,6 +165,16 @@ private:
     void UpdateAlbumChip();
     void StopAlbumChipTimer();
     static void OnAlbumChipTimer(lv_timer_t* timer);
+    // upload mode: long-press the photo to show the Wi-Fi photo-manager URL on
+    // top of it; the album-redraw timer then follows uploads/deletes/reorders.
+    void EnterAlbumUploadLocked();
+    void ExitAlbumUploadLocked();
+    void LeaveAlbumIfNeededLocked();
+    void UpdateAlbumUploadStatusLocked();
+    bool AlbumDoneHit(int x, int y) const;
+    void StopAlbumLongTimer();
+    static void OnAlbumLongPress(lv_timer_t* timer);
+    static void OnAlbumUploadPoll(lv_timer_t* timer);
     int album_count_ = 0;
     int album_index_ = -1;
     lv_obj_t* album_screen_ = nullptr;
@@ -173,6 +183,17 @@ private:
     lv_obj_t* album_chip_ = nullptr;     // "3 / 12" counter pill
     lv_obj_t* album_chip_label_ = nullptr;
     lv_timer_t* album_chip_timer_ = nullptr;
+    lv_obj_t* album_upload_panel_ = nullptr;   // full-screen overlay, hidden
+    lv_obj_t* album_upload_title_ = nullptr;   // "传图模式"
+    lv_obj_t* album_upload_url_ = nullptr;     // "http://192.168.1.23:8080"
+    lv_obj_t* album_upload_hint_ = nullptr;    // "手机或电脑浏览器打开"
+    lv_obj_t* album_upload_status_ = nullptr;  // "已上传 3 / 64 张"
+    lv_obj_t* album_upload_done_ = nullptr;    // "完成" pill, tap to exit
+    lv_timer_t* album_poll_timer_ = nullptr;   // 400 ms, only while in upload mode
+    lv_timer_t* album_long_timer_ = nullptr;   // 1 s one-shot started on touch-down
+    bool album_long_press_fired_ = false;
+    bool album_upload_ = false;
+    uint32_t album_rev_seen_ = 0;
 
     static void OnAiClicked(lv_event_t* e);
     static void OnClockClicked(lv_event_t* e);

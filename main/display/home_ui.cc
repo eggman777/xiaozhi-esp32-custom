@@ -2,6 +2,7 @@
 
 #include "display.h"
 #include "photo_album.h"
+#include "album_upload.h"
 #include "lvgl_theme.h"
 #include "settings.h"
 #include "board.h"
@@ -17,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <time.h>
 
 #define TAG "HomeUI"
@@ -37,6 +39,9 @@ LV_FONT_DECLARE(clock_digits_68);
 // 32px rounded bold digits for the launcher header time (Arial Rounded MT Bold,
 // generated with lv_font_conv: main/assets/fonts/launcher_time_32.c).
 LV_FONT_DECLARE(font_launcher_time_32);
+// 14px SimHei subset for the album upload overlay (URL stays on montserrat_14):
+// main/assets/fonts/album_ui_14.c.
+LV_FONT_DECLARE(album_ui_14);
 
 namespace {
 
@@ -177,6 +182,20 @@ constexpr int kAlbumChipY = -14;      // sits just above the bottom edge
 constexpr uint32_t kAlbumChipHoldMs = 1800; // auto-hide delay for the pill
 constexpr int kAlbumSwipePx = 44;     // horizontal flick that changes photo
 constexpr int kAlbumTapSlopPx = 12;   // a tap (not a drag) re-shows the pill
+// Upload overlay (long-press on the album page): dark sheet over the photo
+// with the web address, a live count and a "完成" pill at the bottom.
+constexpr uint32_t kAlbumUploadBg = 0x0E1419;
+constexpr uint32_t kAlbumUploadUrl = 0x8FE3D2;
+constexpr uint32_t kAlbumUploadText = 0xE9F1F6;
+constexpr uint32_t kAlbumUploadMuted = 0x8BA0AE;
+constexpr uint32_t kAlbumUploadDoneBg = 0x24323D;
+constexpr int kAlbumLongPressMs = 1000;   // hold this long to toggle upload mode
+constexpr int kAlbumLongSlopPx = 18;      // finger jitter allowed while holding
+constexpr int kAlbumUploadDoneW = 88;
+constexpr int kAlbumUploadDoneH = 30;
+constexpr int kAlbumUploadDoneY = -22;
+constexpr int kAlbumUploadPollMs = 400;
+constexpr int kAlbumDoneSlopPx = 12;      // forgiving tap target for "完成"
 // Extra scroll room under the last launcher row so the 5th tile clears the
 // bottom edge when the grid is scrolled down.
 constexpr int kLauncherGridPadBottom = 12;
@@ -853,6 +872,7 @@ void HomeUI::SetLauncherScroll(int offset) {
 }
 
 void HomeUI::ShowLauncherLocked() {
+    LeaveAlbumIfNeededLocked();
     const bool from_app = (active_page_ != Page::kLauncher);
     active_page_ = Page::kLauncher;
     water_visible_ = false;
@@ -1128,6 +1148,7 @@ void HomeUI::UpdateLauncherClock() {
 }
 
 void HomeUI::ShowAiLocked() {
+    LeaveAlbumIfNeededLocked();
     RememberLauncherScroll();
     active_page_ = Page::kAi;
     // Entering the pet screen starts a fresh tap combo and drag state.
@@ -1140,6 +1161,7 @@ void HomeUI::ShowAiLocked() {
 }
 
 void HomeUI::ShowClockLocked() {
+    LeaveAlbumIfNeededLocked();
     RememberLauncherScroll();
     active_page_ = Page::kClock;
     if (clock_screen_ != nullptr) {
@@ -1291,6 +1313,15 @@ void HomeUI::HandleGlobalPress(int x, int y) {
     } else if (active_page_ == Page::kAi) {
         ai_dragging_ = false;
         ai_look_x_ = x;
+    } else if (active_page_ == Page::kAlbum) {
+        // Holding the photo for kAlbumLongPressMs toggles upload mode. The
+        // one-shot timer is cancelled by a drag (HandleGlobalMove) or release.
+        StopAlbumLongTimer();
+        album_long_press_fired_ = false;
+        album_long_timer_ = lv_timer_create(OnAlbumLongPress, kAlbumLongPressMs, nullptr);
+        if (album_long_timer_ != nullptr) {
+            lv_timer_set_repeat_count(album_long_timer_, 1);
+        }
     }
 }
 
@@ -1298,6 +1329,13 @@ void HomeUI::HandleGlobalMove(int x, int y) {
     // Drag handling lives in LVGL: it owns the scroll gesture for the launcher
     // and stirs the water through the canvas PRESSING callback. The AI screen
     // has no scrollable content, so a drag there is free for the eyes to follow.
+    if (active_page_ == Page::kAlbum && album_long_timer_ != nullptr) {
+        const int dx = x - touch_down_x_;
+        const int dy = y - touch_down_y_;
+        if (dx * dx + dy * dy > kAlbumLongSlopPx * kAlbumLongSlopPx) {
+            StopAlbumLongTimer();  // a moving finger is a flick, not a long press
+        }
+    }
     if (active_page_ == Page::kLauncher && launcher_pressed_tile_ >= 0) {
         const int dx = x - touch_down_x_;
         const int dy = y - touch_down_y_;
@@ -1360,6 +1398,16 @@ void HomeUI::HandleGlobalRelease(int x, int y) {
     if (!touch_down_valid_) return;
     touch_down_valid_ = false;
 
+    if (active_page_ == Page::kAlbum) {
+        StopAlbumLongTimer();
+        if (album_long_press_fired_) {
+            // The long press already toggled upload mode; swallow this release
+            // so it is not mistaken for a tap on the photo (or on "完成").
+            album_long_press_fired_ = false;
+            return;
+        }
+    }
+
     // A drag on the launcher scrolls the list and must never open a card.
     if (active_page_ == Page::kLauncher && launcher_view_ != nullptr) {
         const int delta = lv_obj_get_scroll_y(launcher_view_) - launcher_scroll_base_;
@@ -1393,6 +1441,11 @@ void HomeUI::HandleGlobalRelease(int x, int y) {
                      dy, from_bottom, upward, vertical);
         }
         if (from_bottom && upward && vertical) {
+            // In upload mode the same swipe first drops back to the photo.
+            if (active_page_ == Page::kAlbum && album_upload_) {
+                ExitAlbumUploadLocked();
+                return;
+            }
             GoBackFromGesture();
             return;
         }
@@ -1406,6 +1459,14 @@ void HomeUI::HandleGlobalRelease(int x, int y) {
         const int dy = y - touch_down_y_;
         const int adx = dx < 0 ? -dx : dx;
         const int ady = dy < 0 ? -dy : dy;
+        if (album_upload_) {
+            // Overlay is up: only the "完成" pill (or a long press / the
+            // bottom-edge swipe handled above) leaves upload mode.
+            if (dx * dx + dy * dy <= kAlbumTapSlopPx * kAlbumTapSlopPx && AlbumDoneHit(x, y)) {
+                ExitAlbumUploadLocked();
+            }
+            return;
+        }
         if (adx >= kAlbumSwipePx && adx >= 2 * ady) {
             ShowAlbumPhoto(album_index_ + (dx < 0 ? 1 : -1));
             ShowAlbumChip(true);
@@ -2038,6 +2099,7 @@ void HomeUI::OnPomodoroTick() {
 }
 
 void HomeUI::ShowPomodoroLocked() {
+    LeaveAlbumIfNeededLocked();
     RememberLauncherScroll();
     active_page_ = Page::kPomodoro;
     if (pomo_screen_ != nullptr) {
@@ -2047,6 +2109,7 @@ void HomeUI::ShowPomodoroLocked() {
 }
 
 void HomeUI::ShowPomoSettingsLocked() {
+    LeaveAlbumIfNeededLocked();
     active_page_ = Page::kPomoSettings;
     if (pomo_settings_ != nullptr) {
         lv_screen_load(pomo_settings_);
@@ -2766,6 +2829,7 @@ void HomeUI::RenderWater() {
 }
 
 void HomeUI::ShowWaterLocked() {
+    LeaveAlbumIfNeededLocked();
     RememberLauncherScroll();
     active_page_ = Page::kWater;
     if (on_wake_) {
@@ -2961,6 +3025,68 @@ void HomeUI::BuildAlbum() {
     lv_obj_set_style_text_color(album_chip_label_, lv_color_hex(kAlbumChipText), 0);
     lv_obj_center(album_chip_label_);
     lv_obj_remove_flag(album_chip_label_, LV_OBJ_FLAG_CLICKABLE);
+
+    // ---- upload overlay (hidden until a long-press enters upload mode) ----
+    album_upload_panel_ = lv_obj_create(album_screen_);
+    lv_obj_set_size(album_upload_panel_, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_pos(album_upload_panel_, 0, 0);
+    lv_obj_set_style_bg_color(album_upload_panel_, lv_color_hex(kAlbumUploadBg), 0);
+    lv_obj_set_style_bg_opa(album_upload_panel_, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(album_upload_panel_, 0, 0);
+    lv_obj_set_style_radius(album_upload_panel_, 0, 0);
+    lv_obj_set_style_pad_all(album_upload_panel_, 0, 0);
+    lv_obj_set_style_shadow_width(album_upload_panel_, 0, 0);
+    lv_obj_set_style_outline_width(album_upload_panel_, 0, 0);
+    lv_obj_remove_flag(album_upload_panel_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(album_upload_panel_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(album_upload_panel_, LV_OBJ_FLAG_HIDDEN);
+
+    album_upload_title_ = lv_label_create(album_upload_panel_);
+    lv_label_set_text(album_upload_title_, "传图模式");
+    lv_obj_set_style_text_font(album_upload_title_, &album_ui_14, 0);
+    lv_obj_set_style_text_color(album_upload_title_, lv_color_hex(kAlbumUploadText), 0);
+    lv_obj_align(album_upload_title_, LV_ALIGN_TOP_MID, 0, 26);
+
+    album_upload_url_ = lv_label_create(album_upload_panel_);
+    lv_label_set_text(album_upload_url_, "http://--");
+    lv_obj_set_style_text_font(album_upload_url_, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(album_upload_url_, lv_color_hex(kAlbumUploadUrl), 0);
+    lv_obj_align(album_upload_url_, LV_ALIGN_TOP_MID, 0, 56);
+
+    album_upload_hint_ = lv_label_create(album_upload_panel_);
+    lv_label_set_text(album_upload_hint_, "");
+    lv_obj_set_style_text_font(album_upload_hint_, &album_ui_14, 0);
+    lv_obj_set_style_text_color(album_upload_hint_, lv_color_hex(kAlbumUploadMuted), 0);
+    lv_obj_set_style_text_align(album_upload_hint_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(album_upload_hint_, 220);
+    lv_label_set_long_mode(album_upload_hint_, LV_LABEL_LONG_WRAP);
+    lv_obj_align(album_upload_hint_, LV_ALIGN_TOP_MID, 0, 82);
+
+    album_upload_status_ = lv_label_create(album_upload_panel_);
+    lv_label_set_text(album_upload_status_, "");
+    lv_obj_set_style_text_font(album_upload_status_, &album_ui_14, 0);
+    lv_obj_set_style_text_color(album_upload_status_, lv_color_hex(kAlbumUploadText), 0);
+    lv_obj_align(album_upload_status_, LV_ALIGN_TOP_MID, 0, 138);
+
+    album_upload_done_ = lv_obj_create(album_upload_panel_);
+    lv_obj_set_size(album_upload_done_, kAlbumUploadDoneW, kAlbumUploadDoneH);
+    lv_obj_set_style_radius(album_upload_done_, kAlbumUploadDoneH / 2, 0);
+    lv_obj_set_style_bg_color(album_upload_done_, lv_color_hex(kAlbumUploadDoneBg), 0);
+    lv_obj_set_style_bg_opa(album_upload_done_, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(album_upload_done_, 0, 0);
+    lv_obj_set_style_shadow_width(album_upload_done_, 0, 0);
+    lv_obj_set_style_outline_width(album_upload_done_, 0, 0);
+    lv_obj_set_style_pad_all(album_upload_done_, 0, 0);
+    lv_obj_align(album_upload_done_, LV_ALIGN_BOTTOM_MID, 0, kAlbumUploadDoneY);
+    lv_obj_remove_flag(album_upload_done_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(album_upload_done_, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t* done_label = lv_label_create(album_upload_done_);
+    lv_label_set_text(done_label, "完成");
+    lv_obj_set_style_text_font(done_label, &album_ui_14, 0);
+    lv_obj_set_style_text_color(done_label, lv_color_hex(kAlbumUploadText), 0);
+    lv_obj_center(done_label);
+    lv_obj_remove_flag(done_label, LV_OBJ_FLAG_CLICKABLE);
 }
 
 void HomeUI::StopAlbumChipTimer() {
@@ -3028,6 +3154,7 @@ void HomeUI::ShowAlbumPhoto(int index) {
 }
 
 void HomeUI::ShowAlbumLocked() {
+    LeaveAlbumIfNeededLocked();
     RememberLauncherScroll();
     active_page_ = Page::kAlbum;
     // Album is the desk-standee mode: undo a previous dim right away.
@@ -3054,4 +3181,150 @@ void HomeUI::ShowAlbumLocked() {
     UpdateAlbumChip();
     lv_screen_load(album_screen_);
     ShowAlbumChip(true);
+}
+
+// ---- Album upload mode (M2) ---------------------------------------------
+//
+// Holding the photo for one second toggles the Wi-Fi photo manager: a dark
+// panel covers the photo and shows the browser address. Uploads, deletes and
+// reorders done there bump PhotoAlbum::Revision(); a 400 ms LVGL timer follows
+// that revision to repaint the canvas and the count behind the panel. Leaving
+// upload mode hides the panel, stops the HTTP server and shows the newest
+// photo. Any other route out of the album also exits upload mode through
+// LeaveAlbumIfNeededLocked().
+
+void HomeUI::StopAlbumLongTimer() {
+    if (album_long_timer_ != nullptr) {
+        lv_timer_delete(album_long_timer_);
+        album_long_timer_ = nullptr;
+    }
+}
+
+void HomeUI::UpdateAlbumUploadStatusLocked() {
+    if (album_upload_status_ == nullptr) {
+        return;
+    }
+    PhotoAlbum& album = PhotoAlbum::GetInstance();
+    const int n = album.UsingDemo() ? 0 : album.Count();
+    char buf[48];
+    snprintf(buf, sizeof(buf), "已上传 %d / %d 张", n, PhotoAlbum::kMaxPhotos);
+    lv_label_set_text(album_upload_status_, buf);
+}
+
+void HomeUI::EnterAlbumUploadLocked() {
+    if (album_upload_panel_ == nullptr || album_upload_) {
+        return;
+    }
+    std::string url;
+    const bool ok = AlbumUpload::GetInstance().Start(&url);
+    album_upload_ = true;
+    StopAlbumChipTimer();
+    if (album_chip_ != nullptr) {
+        lv_obj_add_flag(album_chip_, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (ok) {
+        lv_label_set_text(album_upload_url_, url.c_str());
+        lv_label_set_text(album_upload_hint_, "手机或电脑浏览器打开");
+    } else {
+        lv_label_set_text(album_upload_url_, "--");
+        lv_label_set_text(album_upload_hint_, "未连接网络，请先配网");
+    }
+    album_rev_seen_ = PhotoAlbum::GetInstance().Revision();
+    UpdateAlbumUploadStatusLocked();
+    lv_obj_remove_flag(album_upload_panel_, LV_OBJ_FLAG_HIDDEN);
+    if (album_poll_timer_ == nullptr) {
+        album_poll_timer_ = lv_timer_create(OnAlbumUploadPoll, kAlbumUploadPollMs, nullptr);
+    }
+}
+
+void HomeUI::ExitAlbumUploadLocked() {
+    const bool was_upload = album_upload_;
+    album_upload_ = false;
+    if (album_poll_timer_ != nullptr) {
+        lv_timer_delete(album_poll_timer_);
+        album_poll_timer_ = nullptr;
+    }
+    if (album_upload_panel_ != nullptr) {
+        lv_obj_add_flag(album_upload_panel_, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (!was_upload) {
+        return;
+    }
+    AlbumUpload::GetInstance().Stop();
+
+    // The library may have changed while the panel was up: reload the index
+    // and show the newest photo if anything was uploaded, deleted or moved.
+    PhotoAlbum& album = PhotoAlbum::GetInstance();
+    album.Refresh();
+    const uint32_t rev_now = album.Revision();
+    album_count_ = album.Count();
+    if (rev_now != album_rev_seen_) {
+        album_rev_seen_ = rev_now;
+        album_index_ = album_count_ - 1;
+    }
+    if (album_index_ < 0 || album_index_ >= album_count_) {
+        album_index_ = album_count_ - 1;
+    }
+    if (album_count_ > 0) {
+        ShowAlbumPhoto(album_index_);
+        ShowAlbumChip(true);
+    }
+}
+
+void HomeUI::LeaveAlbumIfNeededLocked() {
+    StopAlbumLongTimer();
+    album_long_press_fired_ = false;
+    if (album_upload_) {
+        ExitAlbumUploadLocked();
+    }
+}
+
+bool HomeUI::AlbumDoneHit(int x, int y) const {
+    if (album_upload_done_ == nullptr) {
+        return false;
+    }
+    lv_area_t a;
+    lv_obj_get_coords(album_upload_done_, &a);
+    return x >= a.x1 - kAlbumDoneSlopPx && x <= a.x2 + kAlbumDoneSlopPx &&
+           y >= a.y1 - kAlbumDoneSlopPx && y <= a.y2 + kAlbumDoneSlopPx;
+}
+
+void HomeUI::OnAlbumLongPress(lv_timer_t* timer) {
+    (void)timer;
+    HomeUI& self = GetInstance();
+    // One-shot timer: LVGL deletes it after this callback returns.
+    self.album_long_timer_ = nullptr;
+    if (self.active_page_ != Page::kAlbum) {
+        return;
+    }
+    self.album_long_press_fired_ = true;
+    if (self.album_upload_) {
+        self.ExitAlbumUploadLocked();
+    } else {
+        self.EnterAlbumUploadLocked();
+    }
+}
+
+void HomeUI::OnAlbumUploadPoll(lv_timer_t* timer) {
+    (void)timer;
+    HomeUI& self = GetInstance();
+    if (!self.album_upload_) {
+        return;
+    }
+    PhotoAlbum& album = PhotoAlbum::GetInstance();
+    const uint32_t rev = album.Revision();
+    if (rev == self.album_rev_seen_) {
+        return;
+    }
+    self.album_rev_seen_ = rev;
+    self.album_count_ = album.Count();
+    if (self.album_count_ > 0 && self.album_buf_ != nullptr) {
+        // Newest uploads append at the end; show that one under the panel.
+        self.album_index_ = self.album_count_ - 1;
+        album.Render(self.album_index_, self.album_buf_);
+        if (self.album_canvas_ != nullptr) {
+            lv_obj_invalidate(self.album_canvas_);
+        }
+    }
+    self.UpdateAlbumUploadStatusLocked();
 }
