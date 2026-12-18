@@ -119,27 +119,38 @@ constexpr int kAiTapComboCount = 3;
 constexpr uint32_t kAiReactMs = 3000;
 constexpr int kAiLookStepPx = 6;
 
-// Launcher: cream-sakura theme. Warm pink-washed background, deep-plum ink and
-// four saturated pastel tiles (pink / lavender / peach / mint). The first pass
-// was too pale (read as faded on the panel), so every colour is one step more
-// saturated. Time and date live in the header, so the four apps fit on one
-// screen as a 2x2 grid instead of a scrolling list.
-constexpr uint32_t kLauncherBgTop = 0xFFF5F0;
-constexpr uint32_t kLauncherBgBottom = 0xFFE4EE;
-constexpr uint32_t kLauncherInk = 0x3A2531;
-constexpr uint32_t kLauncherSubtle = 0x9E7C8C;
-constexpr uint32_t kTileLabelColor = 0x4C3140;
-constexpr uint32_t kAccentPink = 0xE63E7B;
-constexpr uint32_t kPinkSoft = 0xFFC4D8;
-constexpr uint32_t kHintPink = 0xE9B6C7;
-constexpr uint32_t kTilePink = 0xFFCFDF;
-constexpr uint32_t kTilePinkIcon = 0xEE4C86;
-constexpr uint32_t kTileLavender = 0xE0D3FF;
-constexpr uint32_t kTileLavenderIcon = 0x7C63D9;
-constexpr uint32_t kTilePeach = 0xFFD9C2;
-constexpr uint32_t kTilePeachIcon = 0xEE7A41;
-constexpr uint32_t kTileMint = 0xC9EEE4;
-constexpr uint32_t kTileMintIcon = 0x229C82;
+// Launcher: peach-cream theme. Warm cream-to-peach wash background with deep
+// warm-brown ink, and four candy tiles (pink / lavender / peach / mint) drawn
+// as soft 3D blocks: vertical light->base gradient on the face plus a 5px
+// deeper side showing at the bottom. Discs are warm white with a faint ring in
+// the tile's own deep colour.
+constexpr uint32_t kLauncherBgTop = 0xFFF6EA;
+constexpr uint32_t kLauncherBgBottom = 0xFFD3B8;
+constexpr uint32_t kLauncherInk = 0x432A20;
+constexpr uint32_t kLauncherSubtle = 0xA0745C;
+constexpr uint32_t kTileLabelColor = 0x4E3025;
+constexpr uint32_t kAccentPink = 0xE25F22;   // heart glyph (peach-orange)
+constexpr uint32_t kPinkSoft = 0xFFB792;     // heart badge fill
+constexpr uint32_t kHintPink = 0xE7B392;
+constexpr uint32_t kDiscFill = 0xFFF7F0;
+// tile base / face-top highlight / bottom side
+constexpr uint32_t kTilePink = 0xFFB2CE;
+constexpr uint32_t kTilePinkLight = 0xFFD3E3;
+constexpr uint32_t kTilePinkDeep = 0xF58CB3;
+constexpr uint32_t kTilePinkIcon = 0xE1367A;
+constexpr uint32_t kTileLavender = 0xC8B2FF;
+constexpr uint32_t kTileLavenderLight = 0xE0D3FF;
+constexpr uint32_t kTileLavenderDeep = 0xAE93F5;
+constexpr uint32_t kTileLavenderIcon = 0x6949D6;
+constexpr uint32_t kTilePeach = 0xFFBE95;
+constexpr uint32_t kTilePeachLight = 0xFFDCC0;
+constexpr uint32_t kTilePeachDeep = 0xF29E6F;
+constexpr uint32_t kTilePeachIcon = 0xE25F22;
+constexpr uint32_t kTileMint = 0x9FE3D2;
+constexpr uint32_t kTileMintLight = 0xC7F2E8;
+constexpr uint32_t kTileMintDeep = 0x7CD3BE;
+constexpr uint32_t kTileMintIcon = 0x0E987C;
+constexpr int kTileSidePx = 5; // visible "thickness" at the tile bottom
 constexpr int kLauncherViewY = 57;
 constexpr int kLauncherViewH = 183;
 constexpr int kLauncherTileW = 98;
@@ -281,31 +292,55 @@ void AddSwipeUpLayer(lv_obj_t* screen, uint32_t hint_color = kHintColor) {
     lv_obj_remove_flag(hint, LV_OBJ_FLAG_CLICKABLE);
 }
 
-// One launcher tile: pastel rounded block, white icon disc and a short label
-// underneath. Tiles have no click callback on purpose: activation goes through
-// the global coordinate router so a scroll drag never opens the app under the
-// finger (see HandleGlobalRelease).
+// One launcher tile: a candy-style block. The tile itself is painted in the
+// deep colour; a child "face" (5px shorter) carries the light->base vertical
+// gradient so the bottom 5px read as the block's side. The icon disc is warm
+// white with a faint ring, and the label sits over the face near the bottom.
+// Tiles have no click callback on purpose: activation goes through the global
+// coordinate router so a scroll drag never opens the app under the finger
+// (see HandleGlobalRelease).
 lv_obj_t* CreateTile(lv_obj_t* parent, const char* icon, uint32_t tile_color,
+                     uint32_t tile_light, uint32_t tile_deep,
                      uint32_t accent_color, const char* title,
                      const lv_font_t* label_font, const lv_font_t* icon_font) {
     lv_obj_t* tile = lv_obj_create(parent);
     lv_obj_set_size(tile, kLauncherTileW, kLauncherTileH);
     lv_obj_set_style_radius(tile, 22, 0);
-    lv_obj_set_style_bg_color(tile, lv_color_hex(tile_color), 0);
+    lv_obj_set_style_bg_color(tile, lv_color_hex(tile_deep), 0);
     lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(tile, 0, 0);
     lv_obj_set_style_shadow_width(tile, 0, 0);
     lv_obj_set_style_outline_width(tile, 0, 0);
     lv_obj_set_style_pad_all(tile, 0, 0);
     lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(tile, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
     lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
+
+    // Face: light at the top, base colour at the bottom, leaving the deep
+    // bottom strip (kTileSidePx) uncovered.
+    lv_obj_t* face = lv_obj_create(tile);
+    lv_obj_set_size(face, kLauncherTileW, kLauncherTileH - kTileSidePx);
+    lv_obj_set_pos(face, 0, 0);
+    lv_obj_set_style_radius(face, 22, 0);
+    lv_obj_set_style_bg_color(face, lv_color_hex(tile_light), 0);
+    lv_obj_set_style_bg_grad_color(face, lv_color_hex(tile_color), 0);
+    lv_obj_set_style_bg_grad_dir(face, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(face, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(face, 0, 0);
+    lv_obj_set_style_shadow_width(face, 0, 0);
+    lv_obj_set_style_outline_width(face, 0, 0);
+    lv_obj_set_style_pad_all(face, 0, 0);
+    lv_obj_remove_flag(face, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(face, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t* disc = lv_obj_create(tile);
     lv_obj_set_size(disc, kLauncherDiscSize, kLauncherDiscSize);
     lv_obj_set_style_radius(disc, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(disc, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_bg_color(disc, lv_color_hex(kDiscFill), 0);
     lv_obj_set_style_bg_opa(disc, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(disc, 0, 0);
+    lv_obj_set_style_border_width(disc, 2, 0);
+    lv_obj_set_style_border_color(disc, lv_color_hex(tile_deep), 0);
+    lv_obj_set_style_border_opa(disc, LV_OPA_50, 0);
     lv_obj_set_style_shadow_width(disc, 0, 0);
     lv_obj_set_style_outline_width(disc, 0, 0);
     lv_obj_set_style_pad_all(disc, 0, 0);
@@ -324,7 +359,7 @@ lv_obj_t* CreateTile(lv_obj_t* parent, const char* icon, uint32_t tile_color,
     lv_label_set_text(title_label, title);
     lv_obj_set_style_text_font(title_label, label_font, 0);
     lv_obj_set_style_text_color(title_label, lv_color_hex(kTileLabelColor), 0);
-    lv_obj_align(title_label, LV_ALIGN_BOTTOM_MID, 0, -5);
+    lv_obj_align(title_label, LV_ALIGN_BOTTOM_MID, 0, -9);
     lv_obj_remove_flag(title_label, LV_OBJ_FLAG_CLICKABLE);
     return tile;
 }
@@ -584,25 +619,29 @@ void HomeUI::Build() {
     const int row2 = kLauncherTileH + kLauncherGap;
 
     lv_obj_t* ai_tile = CreateTile(launcher_view_, MATERIAL_SYMBOLS_CHAT_BUBBLE,
-                                   kTilePink, kTilePinkIcon, "Assistant",
+                                   kTilePink, kTilePinkLight, kTilePinkDeep,
+                                   kTilePinkIcon, "Assistant",
                                    label_font, tile_icon_font);
     lv_obj_set_pos(ai_tile, kLauncherColX[0], row1);
     RegisterHotspot(ai_tile, kActOpenAi, Page::kLauncher, 0, 4, 4);
 
     lv_obj_t* clock_tile = CreateTile(launcher_view_, MATERIAL_SYMBOLS_SCHEDULE,
-                                      kTileLavender, kTileLavenderIcon, "Clock",
+                                      kTileLavender, kTileLavenderLight,
+                                      kTileLavenderDeep, kTileLavenderIcon, "Clock",
                                       label_font, tile_icon_font);
     lv_obj_set_pos(clock_tile, kLauncherColX[1], row1);
     RegisterHotspot(clock_tile, kActOpenClock, Page::kLauncher, 0, 4, 4);
 
     lv_obj_t* pomo_tile = CreateTile(launcher_view_, MATERIAL_SYMBOLS_ALARM,
-                                     kTilePeach, kTilePeachIcon, "Focus",
+                                     kTilePeach, kTilePeachLight, kTilePeachDeep,
+                                     kTilePeachIcon, "Focus",
                                      label_font, tile_icon_font);
     lv_obj_set_pos(pomo_tile, kLauncherColX[0], row2);
     RegisterHotspot(pomo_tile, kActOpenPomo, Page::kLauncher, 0, 4, 4);
 
     lv_obj_t* water_tile = CreateTile(launcher_view_, MATERIAL_SYMBOLS_ARROW_DOWNWARD,
-                                      kTileMint, kTileMintIcon, "Water",
+                                      kTileMint, kTileMintLight, kTileMintDeep,
+                                      kTileMintIcon, "Water",
                                       label_font, tile_icon_font);
     lv_obj_set_pos(water_tile, kLauncherColX[1], row2);
     RegisterHotspot(water_tile, kActOpenWater, Page::kLauncher, 0, 4, 4);
