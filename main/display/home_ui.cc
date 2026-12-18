@@ -3188,10 +3188,12 @@ void HomeUI::ShowAlbumLocked() {
 // Holding the photo for one second toggles the Wi-Fi photo manager: a dark
 // panel covers the photo and shows the browser address. Uploads, deletes and
 // reorders done there bump PhotoAlbum::Revision(); a 400 ms LVGL timer follows
-// that revision to repaint the canvas and the count behind the panel. Leaving
-// upload mode hides the panel, stops the HTTP server and shows the newest
-// photo. Any other route out of the album also exits upload mode through
-// LeaveAlbumIfNeededLocked().
+// that revision, but only to refresh the counter text, using the non-blocking
+// TrySnapshot() so a flash write on the HTTP task never stalls the UI loop.
+// The canvas behind the opaque panel is not re-decoded while it is hidden:
+// leaving upload mode hides the panel, stops the HTTP server, reloads the
+// index and shows the newest photo. Any other route out of the album also
+// exits upload mode through LeaveAlbumIfNeededLocked().
 
 void HomeUI::StopAlbumLongTimer() {
     if (album_long_timer_ != nullptr) {
@@ -3204,8 +3206,16 @@ void HomeUI::UpdateAlbumUploadStatusLocked() {
     if (album_upload_status_ == nullptr) {
         return;
     }
-    PhotoAlbum& album = PhotoAlbum::GetInstance();
-    const int n = album.UsingDemo() ? 0 : album.Count();
+    // Never block the LVGL task on the album mutex: if the HTTP task is in the
+    // middle of a flash write, keep the previous counter and retry next tick.
+    int n = 0;
+    bool demo = true;
+    if (!PhotoAlbum::GetInstance().TrySnapshot(&n, &demo)) {
+        return;
+    }
+    if (demo) {
+        n = 0;
+    }
     char buf[48];
     snprintf(buf, sizeof(buf), "已上传 %d / %d 张", n, PhotoAlbum::kMaxPhotos);
     lv_label_set_text(album_upload_status_, buf);
@@ -3317,14 +3327,13 @@ void HomeUI::OnAlbumUploadPoll(lv_timer_t* timer) {
         return;
     }
     self.album_rev_seen_ = rev;
-    self.album_count_ = album.Count();
-    if (self.album_count_ > 0 && self.album_buf_ != nullptr) {
-        // Newest uploads append at the end; show that one under the panel.
-        self.album_index_ = self.album_count_ - 1;
-        album.Render(self.album_index_, self.album_buf_);
-        if (self.album_canvas_ != nullptr) {
-            lv_obj_invalidate(self.album_canvas_);
-        }
+    // The panel hides the photo, so decoding and repainting it now would only
+    // burn CPU and flash time: just follow the count, and let
+    // ExitAlbumUploadLocked() show the newest photo once the panel is gone.
+    int n = 0;
+    bool demo = true;
+    if (album.TrySnapshot(&n, &demo)) {
+        self.album_count_ = n;
     }
     self.UpdateAlbumUploadStatusLocked();
 }

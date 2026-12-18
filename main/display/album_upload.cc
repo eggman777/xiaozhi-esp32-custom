@@ -10,6 +10,7 @@
 #include <esp_http_server.h>
 #include <esp_log.h>
 
+#include "board.h"
 #include "photo_album.h"
 #include "wifi_manager.h"
 
@@ -113,10 +114,32 @@ function api(path, method){
   return fetch(path, { method: method || 'GET', cache: 'no-store' }).then(function(r){ return r.json(); });
 }
 
+var cards = [], cardsKeys = [];
+function photoKey(p, i){ return i + ':' + p.crc + ':' + p.size + ':' + p.name; }
+function makeCard(p, i, n){
+  var card = document.createElement('div'); card.className = 'card';
+  var img = document.createElement('img'); img.className = 'thumb'; img.loading = 'lazy';
+  img.src = '/photo?index=' + i + '&v=' + p.crc; img.alt = p.name;
+  var meta = document.createElement('div'); meta.className = 'meta';
+  var nm = document.createElement('span'); nm.className = 'n'; nm.textContent = p.name; nm.title = p.name;
+  var sz = document.createElement('span'); sz.className = 's'; sz.textContent = kb(p.size);
+  meta.appendChild(nm); meta.appendChild(sz);
+  var ops = document.createElement('div'); ops.className = 'ops';
+  var up = document.createElement('button'); up.textContent = '↑'; up.title = '上移'; up.disabled = (i === 0);
+  up.onclick = function(){ movePhoto(i, i - 1); };
+  var dn = document.createElement('button'); dn.textContent = '↓'; dn.title = '下移'; dn.disabled = (i === n - 1);
+  dn.onclick = function(){ movePhoto(i, i + 1); };
+  var del = document.createElement('button'); del.textContent = '✕'; del.title = '删除'; del.className = 'danger';
+  del.onclick = function(){ removePhoto(i, p.name); };
+  ops.appendChild(up); ops.appendChild(dn); ops.appendChild(del);
+  card.appendChild(img); card.appendChild(meta); card.appendChild(ops);
+  return card;
+}
+
 function renderLib(){
   var n = lib.photos.length;
   $('stat').textContent = '已存 ' + n + ' / ' + lib.max + ' 张' + (lib.using_demo ? ' · 当前显示内置示例' : '');
-  var grid = $('grid'); grid.innerHTML = '';
+  var grid = $('grid');
   var empty = $('empty');
   if (lib.using_demo) {
     empty.style.display = 'block';
@@ -124,25 +147,19 @@ function renderLib(){
   } else {
     empty.style.display = 'none';
   }
-  lib.photos.forEach(function(p, i){
-    var card = document.createElement('div'); card.className = 'card';
-    var img = document.createElement('img'); img.className = 'thumb'; img.loading = 'lazy';
-    img.src = '/photo?index=' + i + '&r=' + lib.revision; img.alt = p.name;
-    var meta = document.createElement('div'); meta.className = 'meta';
-    var nm = document.createElement('span'); nm.className = 'n'; nm.textContent = p.name; nm.title = p.name;
-    var sz = document.createElement('span'); sz.className = 's'; sz.textContent = kb(p.size);
-    meta.appendChild(nm); meta.appendChild(sz);
-    var ops = document.createElement('div'); ops.className = 'ops';
-    var up = document.createElement('button'); up.textContent = '↑'; up.title = '上移'; up.disabled = (i === 0);
-    up.onclick = function(){ movePhoto(i, i - 1); };
-    var dn = document.createElement('button'); dn.textContent = '↓'; dn.title = '下移'; dn.disabled = (i === n - 1);
-    dn.onclick = function(){ movePhoto(i, i + 1); };
-    var del = document.createElement('button'); del.textContent = '✕'; del.title = '删除'; del.className = 'danger';
-    del.onclick = function(){ removePhoto(i, p.name); };
-    ops.appendChild(up); ops.appendChild(dn); ops.appendChild(del);
-    card.appendChild(img); card.appendChild(meta); card.appendChild(ops);
-    grid.appendChild(card);
-  });
+  // Keep cards whose photo, size and position did not change; uploading
+  // appends one card at the end and its thumbnail URL (?v=<crc>) is stable,
+  // so already-shown thumbnails come from the browser cache instead of being
+  // re-fetched from the board on every upload.
+  var keys = lib.photos.map(photoKey);
+  var keep = 0;
+  while (keep < cards.length && keep < keys.length && cardsKeys[keep] === keys[keep]) keep++;
+  for (var k = cards.length - 1; k >= keep; --k) grid.removeChild(cards[k]);
+  cards.length = keep; cardsKeys.length = keep;
+  for (var i = keep; i < n; ++i) {
+    var c = makeCard(lib.photos[i], i, n);
+    grid.appendChild(c); cards.push(c); cardsKeys.push(keys[i]);
+  }
 }
 
 function loadLib(force){
@@ -464,8 +481,10 @@ esp_err_t HandleList(httpd_req_t* req) {
     for (int i = 0; i < n; ++i) {
         char name[64] = {};
         size_t size = 0;
+        uint32_t crc = 0;
         album.EntryName(i, name, sizeof(name));
         album.EntrySize(i, &size);
+        album.EntryCrc(i, &crc);
         if (i > 0) {
             out += ',';
         }
@@ -475,6 +494,8 @@ esp_err_t HandleList(httpd_req_t* req) {
         AppendJsonEscaped(out, name);
         out += "\",\"size\":";
         out += std::to_string(static_cast<unsigned long>(size));
+        out += ",\"crc\":";
+        out += std::to_string(static_cast<unsigned long>(crc));
         out += "}";
     }
     out += "]}";
@@ -504,7 +525,10 @@ esp_err_t HandlePhoto(httpd_req_t* req) {
         return SendJson(req, "{\"ok\":false,\"error\":\"read_failed\"}");
     }
     httpd_resp_set_type(req, "image/jpeg");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    // The page requests /photo?index=i&v=<crc>: one URL always names the same
+    // bytes, so the browser may cache it forever and stop re-fetching every
+    // thumbnail after each upload or reorder.
+    httpd_resp_set_hdr(req, "Cache-Control", "public, max-age=31536000, immutable");
     const esp_err_t err = httpd_resp_send(req, reinterpret_cast<const char*>(buf), size);
     heap_caps_free(buf);
     return err;
@@ -627,6 +651,9 @@ bool AlbumUpload::Start(std::string* url) {
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 6;
     config.send_wait_timeout = 6;
+    // Run below the LVGL task (priority 4) so a burst of thumbnail requests
+    // can never starve the display/touch loop.
+    config.task_priority = 3;
 
     httpd_handle_t server = nullptr;
     const esp_err_t err = httpd_start(&server, &config);
@@ -637,6 +664,11 @@ bool AlbumUpload::Start(std::string* url) {
     RegisterRoutes(server);
     server_ = server;
     url_ = "http://" + ip + ":" + std::to_string(kPort);
+    // The idle firmware runs Wi-Fi in MAX_MODEM power save, which makes every
+    // request take ~0.5 s. While the photo manager is open (phone in hand,
+    // USB power), trade battery for responsiveness: uploads and the web page
+    // then answer in milliseconds.
+    Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
     ESP_LOGI(TAG, "upload server listening at %s", url_.c_str());
     if (url != nullptr) {
         *url = url_;
@@ -648,6 +680,8 @@ void AlbumUpload::Stop() {
     if (server_ != nullptr) {
         httpd_stop(static_cast<httpd_handle_t>(server_));
         server_ = nullptr;
+        // Back to the idle default the rest of the firmware expects.
+        Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         ESP_LOGI(TAG, "upload server stopped");
     }
     url_.clear();
