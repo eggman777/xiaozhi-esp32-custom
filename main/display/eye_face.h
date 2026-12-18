@@ -40,16 +40,26 @@ public:
     /** Maps a xiaozhi emotion name (or device state) onto a mood. */
     bool SetEmotion(const char* emotion);
 
+    /**
+     * Transient reaction: holds `name` for duration_ms and then eases back to
+     * idle by itself. Used by touch gestures and the idle director. Refused
+     * while a conversation-driven emotion owns the face (reaction not active and
+     * mood is not idle); any later SetEmotion cancels a pending reaction.
+     */
+    bool React(const char* name, uint32_t duration_ms);
+
     /** Accelerometer tilt in the -1..1 range; consumed by the render timer. */
     void SetTilt(float x, float y);
 
     /**
-     * Glances towards a sound for about a second, then eases back. `dir` is
+     * Glances towards a direction for about a second, then eases back. `dir` is
      * -1 (left) to +1 (right), `strength` scales how far the eyes travel. This is
      * an event, not a state: it also schedules a blink so the turn reads as
-     * "I heard that" rather than the eyes sliding on their own.
+     * "I heard that" rather than the eyes sliding on their own. Pass
+     * blink=false for a drag-follow look, where a forced blink every move would
+     * chain into a constant fluttering.
      */
-    void LookAt(float dir, float strength = 1.0f);
+    void LookAt(float dir, float strength = 1.0f, bool blink = true);
 
     /** Eye ink and the colour painted over it for eyelids. Theme dependent. */
     void SetColors(lv_color_t eye, lv_color_t bg);
@@ -104,8 +114,11 @@ private:
     static void DrawEye(lv_layer_t* layer, const Geom& g, int32_t ox, int32_t oy,
                         lv_color_t eye, lv_color_t bg);
 
+    static bool ParseMood(const char* name, Mood& out);
     float BlinkFactor(uint32_t now);
     void UpdateGaze(float dt);
+    void DirectIdle(uint32_t now);
+    void StartSlowBlink(uint32_t now);
     void Render();
 
     static void OnDraw(lv_event_t* e);
@@ -118,6 +131,20 @@ private:
     Face face_{};
     Geom geom_[2];
     Mood mood_ = Mood::kIdle;
+
+    // Transient reaction (touch / idle director). While reaction_until_ is set,
+    // the mood belongs to the reaction and eases back to idle when it expires.
+    // reaction_until_ == 0 with mood_ != kIdle means the conversation owns it.
+    uint32_t reaction_until_ = 0;
+    Mood reaction_mood_ = Mood::kIdle;
+
+    // Idle director: a small random act every few seconds while nothing else is
+    // happening, so the face never looks frozen.
+    uint32_t next_act_ = 0;
+    int8_t last_act_ = -1;
+    uint32_t zoom_until_ = 0;
+    float zoom_ = 1.0f;
+    bool slow_blink_ = false;
 
     lv_color_t eye_color_ = lv_color_white();
     lv_color_t bg_color_ = lv_color_black();

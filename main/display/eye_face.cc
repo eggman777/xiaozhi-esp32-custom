@@ -17,7 +17,20 @@ constexpr uint32_t kFrameMs = 20;
 constexpr uint32_t kBlinkCloseMs = 70;
 constexpr uint32_t kBlinkHoldMs = 30;
 constexpr uint32_t kBlinkOpenMs = 140;
+// Deliberate slow blink used by the idle director: reads as a relaxed sigh
+// rather than the quick saccade blink.
+constexpr uint32_t kSlowBlinkCloseMs = 340;
+constexpr uint32_t kSlowBlinkHoldMs = 160;
+constexpr uint32_t kSlowBlinkOpenMs = 460;
 constexpr float kBlinkMin = 0.06f;
+
+// Idle director: how often a micro act is considered, how likely one is to
+// happen at each roll, and how far the face leans in on a "peek closer".
+constexpr uint32_t kActGapMinMs = 2500;
+constexpr uint32_t kActGapMaxMs = 6500;
+constexpr uint32_t kActChancePct = 60;
+constexpr uint32_t kPeekHoldMs = 520;
+constexpr float kPeekZoom = 1.06f;
 
 inline float Wave(float t, float hz, float phase = 0.0f)
 {
@@ -188,7 +201,8 @@ EyeFace::Geom EyeFace::ComputeEye(const Shape& s, float home_x, float blink, uin
                                   int index) const
 {
     Geom g;
-    const float scale = layout_.scale;
+    // zoom_ is the director's "peek closer" lean-in; 1.0 at rest.
+    const float scale = layout_.scale * zoom_;
     const float arc_weight = std::min(1.0f, fabsf(s.arc));
     // Staggered hand-off: the pill retracts during the first half of the blend and
     // the arc only opens during the second half. Any overlap between the two puts
@@ -382,6 +396,7 @@ void EyeFace::Create(lv_obj_t* parent, const Layout& layout)
     last_tick_ = lv_tick_get();
     next_blink_ = last_tick_ + 2500;
     next_glance_ = last_tick_ + 1500;
+    next_act_ = last_tick_ + 1500;
     timer_ = lv_timer_create(OnTimer, kFrameMs, this);
 
     ESP_LOGI(TAG, "Eyes ready: scale %.2f, half %.0f, centre y %d, squash %.2f",
@@ -413,7 +428,7 @@ void EyeFace::SetTilt(float x, float y)
     tilt_y_.store(Clampf(y, -1.0f, 1.0f), std::memory_order_relaxed);
 }
 
-void EyeFace::LookAt(float dir, float strength)
+void EyeFace::LookAt(float dir, float strength, bool blink)
 {
     // Full travel is about 29px on the 240px panel: a clear turn that still keeps
     // both eyes inside the face. Half that is still obvious, which is what a
@@ -422,10 +437,14 @@ void EyeFace::LookAt(float dir, float strength)
     look_x_.store(Clampf(dir, -1.0f, 1.0f) * Clampf(strength, 0.0f, 1.0f) * kTravel,
                   std::memory_order_relaxed);
     look_until_ = lv_tick_get() + 1500;
-    next_blink_ = lv_tick_get();
+    // A forced blink sells "I heard that", but on a finger drag (blink=false)
+    // every move would re-arm it and the eyes would flutter nonstop.
+    if (blink) {
+        next_blink_ = lv_tick_get();
+    }
 }
 
-bool EyeFace::SetEmotion(const char* name)
+bool EyeFace::ParseMood(const char* name, Mood& out)
 {
     struct Alias {
         const char* name;
@@ -447,52 +466,143 @@ bool EyeFace::SetEmotion(const char* name)
         {"dizzy", Mood::kDizzy},          {"silly", Mood::kDizzy},
         {"funny", Mood::kDizzy},
     };
-
-    if (name != nullptr) {
-        for (const auto& alias : kAliases) {
-            if (strcmp(name, alias.name) == 0) {
-                mood_ = alias.mood;
-                return true;
-            }
+    if (name == nullptr) {
+        return false;
+    }
+    for (const auto& alias : kAliases) {
+        if (strcmp(name, alias.name) == 0) {
+            out = alias.mood;
+            return true;
         }
     }
-    // Unknown name: fall back to idle rather than freezing on the previous mood.
+    return false;
+}
+
+bool EyeFace::SetEmotion(const char* name)
+{
+    // The conversation owns the face again: drop any transient reaction.
+    reaction_until_ = 0;
+    // Give the director a moment of quiet after every emotion change, so a
+    // conversation ending does not hand straight over to a random micro act.
+    next_act_ = lv_tick_get() + 1600;
+
+    Mood mood;
+    if (ParseMood(name, mood)) {
+        mood_ = mood;
+        return true;
+    }
+    // Unknown name (including "neutral"): fall back to idle rather than freezing
+    // on the previous mood.
     mood_ = Mood::kIdle;
     return name != nullptr;
+}
+
+bool EyeFace::React(const char* name, uint32_t duration_ms)
+{
+    // Never override a conversation-driven mood (listening / thinking / speaking
+    // / a cloud emotion): only idle or another transient reaction may be replaced.
+    if (reaction_until_ == 0 && mood_ != Mood::kIdle) {
+        return false;
+    }
+    Mood mood;
+    if (!ParseMood(name, mood)) {
+        return false;
+    }
+    mood_ = mood;
+    reaction_mood_ = mood;
+    reaction_until_ = lv_tick_get() + duration_ms;
+    return true;
 }
 
 float EyeFace::BlinkFactor(uint32_t now)
 {
     const bool allowed = mood_ != Mood::kHappy && mood_ != Mood::kSleepy &&
                          mood_ != Mood::kDizzy && mood_ != Mood::kSurprised;
+    const bool slow = slow_blink_;
+    const uint32_t close_ms = slow ? kSlowBlinkCloseMs : kBlinkCloseMs;
+    const uint32_t hold_ms = slow ? kSlowBlinkHoldMs : kBlinkHoldMs;
+    const uint32_t open_ms = slow ? kSlowBlinkOpenMs : kBlinkOpenMs;
     if (!blinking_) {
         if (static_cast<int32_t>(now - next_blink_) < 0 || !allowed) {
             return 1.0f;
         }
         blinking_ = true;
         blink_start_ = now;
+        slow_blink_ = false;
     }
 
     const uint32_t age = now - blink_start_;
     float k;
-    if (age < kBlinkCloseMs) {
-        k = 1.0f - static_cast<float>(age) / kBlinkCloseMs;
-    } else if (age < kBlinkCloseMs + kBlinkHoldMs) {
+    if (age < close_ms) {
+        k = 1.0f - static_cast<float>(age) / close_ms;
+    } else if (age < close_ms + hold_ms) {
         k = 0;
-    } else if (age < kBlinkCloseMs + kBlinkHoldMs + kBlinkOpenMs) {
-        k = static_cast<float>(age - kBlinkCloseMs - kBlinkHoldMs) / kBlinkOpenMs;
+    } else if (age < close_ms + hold_ms + open_ms) {
+        k = static_cast<float>(age - close_ms - hold_ms) / open_ms;
     } else {
         blinking_ = false;
-        if (!double_blink_ && esp_random() % 5 == 0) {
+        slow_blink_ = false;
+        if (!slow && !double_blink_ && esp_random() % 5 == 0) {
             double_blink_ = true;
             next_blink_ = now + 90;
         } else {
             double_blink_ = false;
-            next_blink_ = now + 2600 + esp_random() % 3400;
+            next_blink_ = now + (slow ? 3000 + esp_random() % 3000 : 2600 + esp_random() % 3400);
         }
         return 1.0f;
     }
     return std::max(kBlinkMin, k);
+}
+
+void EyeFace::StartSlowBlink(uint32_t now)
+{
+    // Only from a clean idle face; the excluded moods ignore the blink channel
+    // anyway, so the slow blink would never show.
+    if (blinking_ || mood_ != Mood::kIdle) {
+        return;
+    }
+    slow_blink_ = true;
+    blinking_ = true;
+    blink_start_ = now;
+    double_blink_ = false;
+}
+
+void EyeFace::DirectIdle(uint32_t now)
+{
+    if (mood_ != Mood::kIdle || reaction_until_ != 0 || blinking_ || zoom_until_ != 0) {
+        return;
+    }
+    if (static_cast<int32_t>(now - next_act_) < 0) {
+        return;
+    }
+    next_act_ = now + kActGapMinMs + esp_random() % (kActGapMaxMs - kActGapMinMs + 1);
+    if (esp_random() % 100 >= kActChancePct) {
+        return;
+    }
+    int pick = static_cast<int>(esp_random() % 3);
+    if (pick == last_act_) {
+        // Never the same act twice in a row.
+        pick = (pick + 1 + static_cast<int>(esp_random() % 2)) % 3;
+    }
+    last_act_ = static_cast<int8_t>(pick);
+    switch (pick) {
+        case 0: {
+            // Curious tilt with a sideways look. The look outlives the mood by
+            // design: the head returns to idle first, the eyes follow slowly.
+            // 0.8 * 0.85 travel lands around 17px on the panel (a glance alone
+            // goes to ~21px), clear without looking like a hard turn.
+            const float dir = (esp_random() & 1u) != 0 ? 0.8f : -0.8f;
+            React("curious", 700);
+            LookAt(dir, 1.0f, false);
+            break;
+        }
+        case 1:
+            StartSlowBlink(now);
+            break;
+        default:
+            zoom_until_ = now + kPeekHoldMs;
+            break;
+    }
 }
 
 void EyeFace::UpdateGaze(float dt)
@@ -549,9 +659,31 @@ void EyeFace::Render()
     // The launcher, clock and pomodoro pages hide this screen; keep animating
     // for them would burn CPU and touch the SPI panel for nothing.
     if (lv_obj_get_screen(obj_) != lv_screen_active()) {
+        // Drop anything transient so returning to the AI page starts clean: an
+        // expired reaction hands the face back to idle, the peek zoom is
+        // released, and the director waits 1.5 s before its first act.
+        if (reaction_until_ != 0) {
+            reaction_until_ = 0;
+            if (mood_ == reaction_mood_) {
+                mood_ = Mood::kIdle;
+            }
+        }
+        zoom_until_ = 0;
+        zoom_ = 1.0f;
+        slow_blink_ = false;
         blinking_ = false;
         next_blink_ = now + 900;
+        next_act_ = now + 1500;
         return;
+    }
+
+    // Transient reaction expired: ease back to idle unless the conversation has
+    // taken the face over in the meantime.
+    if (reaction_until_ != 0 && static_cast<int32_t>(now - reaction_until_) >= 0) {
+        reaction_until_ = 0;
+        if (mood_ == reaction_mood_) {
+            mood_ = Mood::kIdle;
+        }
     }
 
     // A sound just landed: turn towards it before recomputing the face.
@@ -563,6 +695,14 @@ void EyeFace::Render()
         LookAt(sound_dir, 0.80f + 0.20f * sound_level);
         ESP_LOGI("EyeFace", "sound gaze dir=%+.2f level=%.2f", sound_dir, sound_level);
     }
+
+    // Idle director: when nothing else owns the face, consider a small act.
+    DirectIdle(now);
+
+    // Peek-closer zoom: lean in briefly, then ease back out.
+    const float zoom_target =
+        (zoom_until_ != 0 && static_cast<int32_t>(zoom_until_ - now) > 0) ? kPeekZoom : 1.0f;
+    zoom_ += (zoom_target - zoom_) * Ease(dt, 9.0f);
 
     UpdateGaze(dt);
     const float blink = BlinkFactor(now);

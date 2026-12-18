@@ -48,6 +48,21 @@ public:
     // an unsupported operation. For asynchronous displays, true does not promise that the
     // physical refresh has already completed. Callers are free to ignore the result.
     virtual bool SetEmotion(const char* emotion);
+    // Procedural-eye boards only: a transient mood that eases back to idle after
+    // duration_ms (touch reactions, idle director). Unlike SetEmotion this never
+    // overrides a conversation-driven emotion, and a later SetEmotion cancels it.
+    // No-op on boards without the eye widget.
+    virtual void ReactEmotion(const char* emotion, uint32_t duration_ms) {
+        (void)emotion;
+        (void)duration_ms;
+    }
+    // Procedural-eye boards only: turn the eyes towards a horizontal direction
+    // (-1..1) for about a second and a half. Used while a finger drags on the
+    // AI screen. No-op on boards without the eye widget.
+    virtual void LookAt(float dir, float strength) {
+        (void)dir;
+        (void)strength;
+    }
     virtual void SetChatMessage(const char* role, const char* content);
     // Remove a matching message without clearing newer content, when supported.
     virtual void RemoveChatMessage(const char* role, const char* content) {}

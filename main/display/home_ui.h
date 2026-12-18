@@ -83,6 +83,7 @@ private:
     void Build();
     void BuildClock();
     void ShowLauncherLocked();
+    void RememberLauncherScroll();
     void SetLauncherScroll(int offset);
     void ShowAiLocked();
     void ShowClockLocked();
@@ -142,6 +143,9 @@ private:
     void HandleGlobalPress(int x, int y);
     void HandleGlobalMove(int x, int y);
     void HandleGlobalRelease(int x, int y);
+    // AI screen touch reactions: tap = happy, quick combo = confused/angry,
+    // drag = eyes follow the finger. Dispatched from HandleGlobalRelease.
+    void HandleAiTap(int x, int y);
     // Pops one navigation level: settings -> pomodoro, anything else -> launcher.
     void GoBackFromGesture();
     void RegisterHotspot(lv_obj_t* obj, int action, Page page, int data = 0,
@@ -186,6 +190,7 @@ private:
     // launcher scrolling viewport (vertical list of app cards)
     lv_obj_t* launcher_view_ = nullptr;
     int launcher_scroll_base_ = 0;  // scroll_y captured on touch-down
+    int launcher_saved_scroll_ = 0; // scroll_y when leaving the launcher for an app
 
     // liquid water. A closed ring of boundary points -- not a grid field.
     // The float mask pair is read several times per frame, so it lives in
@@ -245,6 +250,14 @@ private:
     int touch_down_x_ = 0;
     int touch_down_y_ = 0;
     bool touch_down_valid_ = false;
+
+    // AI screen (desk pet) touch state: tap combo tracking and drag-to-look.
+    int64_t ai_last_tap_us_ = 0;
+    int ai_tap_count_ = 0;
+    int ai_tap_x_ = 0;
+    int ai_tap_y_ = 0;
+    bool ai_dragging_ = false;
+    int ai_look_x_ = 0;
 };
 
 #endif  // HOME_UI_H

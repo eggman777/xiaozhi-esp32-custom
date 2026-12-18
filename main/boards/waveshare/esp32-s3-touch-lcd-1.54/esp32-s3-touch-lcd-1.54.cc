@@ -110,6 +110,25 @@ public:
         return eye_face_->SetEmotion(emotion);
     }
 
+    // Transient touch / idle-director reaction. Does not override a conversation
+    // emotion, and eases back to idle after duration_ms on its own.
+    void ReactEmotion(const char* emotion, uint32_t duration_ms) override {
+        if (eye_face_ == nullptr) {
+            return;
+        }
+        DisplayLockGuard lock(this);
+        eye_face_->React(emotion, duration_ms);
+    }
+
+    // Finger-drag look: no forced blink, otherwise every move re-arms the blink
+    // and the eyes flutter. Atomic stores only, safe from the LVGL input hook.
+    void LookAt(float dir, float strength) override {
+        if (eye_face_ == nullptr) {
+            return;
+        }
+        eye_face_->LookAt(dir, strength, false);
+    }
+
     void SetTheme(Theme* theme) override {
         SpiLcdDisplay::SetTheme(theme);
         if (eye_face_ != nullptr) {

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <time.h>
 
@@ -100,6 +101,19 @@ constexpr int kSwipeReturnSlopeN = 2;    // require |dy| >= 2*|dx| (within ~27 d
 // three gesture tests, so serial output proves which path fired. Verified on
 // hardware 2026-12-12; flip to true again to re-check after touching this code.
 constexpr bool kLogBackGesture = false;
+
+// AI screen (desk pet) touch reactions. A tap is a press+release that stays
+// inside kAiTapSlopPx; taps landing in the same spot within kAiTapWindowUs
+// build a combo (2 = confused, 3 = angry). Moving further than the slop turns
+// the touch into a drag instead, which makes the eyes follow the finger.
+constexpr int kAiTapSlopPx = 12;
+constexpr int kAiTapClusterPx = 44;
+constexpr int64_t kAiTapWindowUs = 1200 * 1000;
+constexpr int kAiTapComboCount = 3;
+// Every tap-triggered reaction stays up for the same beat before easing back
+// to idle: long enough to clearly read the expression on a 240px panel.
+constexpr uint32_t kAiReactMs = 3000;
+constexpr int kAiLookStepPx = 6;
 
 // Launcher scroll viewport. The header keeps rows 0-60, cards are 52px tall
 // with 8px gaps so four of them need 232px against a 176px window.
@@ -646,6 +660,14 @@ void HomeUI::SetWakeCallback(std::function<void()> cb) {
     on_wake_ = std::move(cb);
 }
 
+// Remember where the launcher list was scrolled to before leaving for an app,
+// so coming back restores that position instead of jumping to the top.
+void HomeUI::RememberLauncherScroll() {
+    if (active_page_ == Page::kLauncher && launcher_view_ != nullptr) {
+        launcher_saved_scroll_ = lv_obj_get_scroll_y(launcher_view_);
+    }
+}
+
 void HomeUI::SetLauncherScroll(int offset) {
     if (launcher_view_ == nullptr) {
         return;
@@ -654,22 +676,31 @@ void HomeUI::SetLauncherScroll(int offset) {
 }
 
 void HomeUI::ShowLauncherLocked() {
+    const bool from_app = (active_page_ != Page::kLauncher);
     active_page_ = Page::kLauncher;
     water_visible_ = false;
     if (launcher_screen_ != nullptr) {
         lv_screen_load(launcher_screen_);
-        SetLauncherScroll(0);
+        if (from_app) {
+            SetLauncherScroll(launcher_saved_scroll_);
+        }
     }
 }
 
 void HomeUI::ShowAiLocked() {
+    RememberLauncherScroll();
     active_page_ = Page::kAi;
+    // Entering the pet screen starts a fresh tap combo and drag state.
+    ai_tap_count_ = 0;
+    ai_last_tap_us_ = 0;
+    ai_dragging_ = false;
     if (ai_screen_ != nullptr) {
         lv_screen_load(ai_screen_);
     }
 }
 
 void HomeUI::ShowClockLocked() {
+    RememberLauncherScroll();
     active_page_ = Page::kClock;
     if (clock_screen_ != nullptr) {
         // Force the whole dot ring to be repainted: the second cache is dropped
@@ -804,14 +835,63 @@ void HomeUI::HandleGlobalPress(int x, int y) {
         // LVGL scrolls the list itself; remember where it started so a release
         // that scrolled can be told apart from a tap on a card.
         launcher_scroll_base_ = lv_obj_get_scroll_y(launcher_view_);
+    } else if (active_page_ == Page::kAi) {
+        ai_dragging_ = false;
+        ai_look_x_ = x;
     }
 }
 
 void HomeUI::HandleGlobalMove(int x, int y) {
-    (void)x;
-    (void)y;
     // Drag handling lives in LVGL: it owns the scroll gesture for the launcher
-    // and stirs the water through the canvas PRESSING callback.
+    // and stirs the water through the canvas PRESSING callback. The AI screen
+    // has no scrollable content, so a drag there is free for the eyes to follow.
+    if (active_page_ == Page::kAi && touch_down_valid_ && display_ != nullptr) {
+        const int dx = x - touch_down_x_;
+        const int dy = y - touch_down_y_;
+        if (!ai_dragging_ && dx * dx + dy * dy > kAiTapSlopPx * kAiTapSlopPx) {
+            ai_dragging_ = true;
+        }
+        if (ai_dragging_ && std::abs(x - ai_look_x_) >= kAiLookStepPx) {
+            ai_look_x_ = x;
+            // Screen centre (120, 120) is straight ahead; edges map to +-1.
+            const float nx = std::clamp((x - LV_HOR_RES / 2) / (LV_HOR_RES / 2.0f - 10.0f),
+                                        -1.0f, 1.0f);
+            display_->LookAt(nx, 1.0f);
+        }
+    }
+}
+
+void HomeUI::HandleAiTap(int x, int y)
+{
+    if (ai_dragging_) {
+        return;
+    }
+    const int dx = x - touch_down_x_;
+    const int dy = y - touch_down_y_;
+    if (dx * dx + dy * dy > kAiTapSlopPx * kAiTapSlopPx) {
+        return;
+    }
+    const int64_t now = esp_timer_get_time();
+    const bool same_cluster =
+        ai_tap_count_ > 0 && (now - ai_last_tap_us_) <= kAiTapWindowUs &&
+        std::abs(x - ai_tap_x_) <= kAiTapClusterPx && std::abs(y - ai_tap_y_) <= kAiTapClusterPx;
+    ai_tap_count_ = same_cluster ? ai_tap_count_ + 1 : 1;
+    ai_last_tap_us_ = now;
+    ai_tap_x_ = x;
+    ai_tap_y_ = y;
+    if (display_ == nullptr) {
+        return;
+    }
+    if (ai_tap_count_ >= kAiTapComboCount) {
+        // Third quick tap: it has had enough.
+        ai_tap_count_ = 0;
+        ai_last_tap_us_ = 0;
+        display_->ReactEmotion("angry", kAiReactMs);
+    } else if (ai_tap_count_ == 2) {
+        display_->ReactEmotion("confused", kAiReactMs);
+    } else {
+        display_->ReactEmotion("happy", kAiReactMs);
+    }
 }
 
 void HomeUI::HandleGlobalRelease(int x, int y) {
@@ -849,6 +929,13 @@ void HomeUI::HandleGlobalRelease(int x, int y) {
             GoBackFromGesture();
             return;
         }
+    }
+
+    // AI screen (desk pet): tap = reaction, quick combo = confused/angry,
+    // drag = look at the finger. No hotspots live on this page.
+    if (active_page_ == Page::kAi) {
+        HandleAiTap(x, y);
+        return;
     }
 
     // Double tap on the water canvas resets the puddle. Single taps and
@@ -1438,6 +1525,7 @@ void HomeUI::OnPomodoroTick() {
 }
 
 void HomeUI::ShowPomodoroLocked() {
+    RememberLauncherScroll();
     active_page_ = Page::kPomodoro;
     if (pomo_screen_ != nullptr) {
         lv_screen_load(pomo_screen_);
@@ -2165,6 +2253,7 @@ void HomeUI::RenderWater() {
 }
 
 void HomeUI::ShowWaterLocked() {
+    RememberLauncherScroll();
     active_page_ = Page::kWater;
     if (on_wake_) {
         on_wake_();
