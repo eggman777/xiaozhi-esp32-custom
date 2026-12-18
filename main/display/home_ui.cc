@@ -33,6 +33,9 @@ LV_FONT_DECLARE(pomo_ui_12);
 // Segoe UI Semibold: main/assets/fonts/clock_digits_68.c. Cap height 50px,
 // "18:33" measures 167px, which leaves ~14px of air to the dot ring.
 LV_FONT_DECLARE(clock_digits_68);
+// 32px rounded bold digits for the launcher header time (Arial Rounded MT Bold,
+// generated with lv_font_conv: main/assets/fonts/launcher_time_32.c).
+LV_FONT_DECLARE(font_launcher_time_32);
 
 namespace {
 
@@ -116,26 +119,27 @@ constexpr int kAiTapComboCount = 3;
 constexpr uint32_t kAiReactMs = 3000;
 constexpr int kAiLookStepPx = 6;
 
-// Launcher: cream-sakura theme. Warm white background with a faint pink wash,
-// deep-plum ink, and four pastel tiles (pink / lavender / peach / mint). The
-// time and date live in the header, so the four apps fit on one screen as a
-// 2x2 grid instead of a scrolling list.
-constexpr uint32_t kLauncherBgTop = 0xFFFBF9;
-constexpr uint32_t kLauncherBgBottom = 0xFFF1F5;
-constexpr uint32_t kLauncherInk = 0x3D2B35;
-constexpr uint32_t kLauncherSubtle = 0xA58B98;
-constexpr uint32_t kTileLabelColor = 0x563A4A;
-constexpr uint32_t kAccentPink = 0xF2628E;
-constexpr uint32_t kPinkSoft = 0xFFE3EC;
-constexpr uint32_t kHintPink = 0xE8C9D4;
-constexpr uint32_t kTilePink = 0xFFE3EC;
-constexpr uint32_t kTilePinkIcon = 0xF56A9B;
-constexpr uint32_t kTileLavender = 0xEEE7FF;
-constexpr uint32_t kTileLavenderIcon = 0x8E7BDB;
-constexpr uint32_t kTilePeach = 0xFFEBDD;
-constexpr uint32_t kTilePeachIcon = 0xF28B5B;
-constexpr uint32_t kTileMint = 0xDFF4EE;
-constexpr uint32_t kTileMintIcon = 0x34A88F;
+// Launcher: cream-sakura theme. Warm pink-washed background, deep-plum ink and
+// four saturated pastel tiles (pink / lavender / peach / mint). The first pass
+// was too pale (read as faded on the panel), so every colour is one step more
+// saturated. Time and date live in the header, so the four apps fit on one
+// screen as a 2x2 grid instead of a scrolling list.
+constexpr uint32_t kLauncherBgTop = 0xFFF5F0;
+constexpr uint32_t kLauncherBgBottom = 0xFFE4EE;
+constexpr uint32_t kLauncherInk = 0x3A2531;
+constexpr uint32_t kLauncherSubtle = 0x9E7C8C;
+constexpr uint32_t kTileLabelColor = 0x4C3140;
+constexpr uint32_t kAccentPink = 0xE63E7B;
+constexpr uint32_t kPinkSoft = 0xFFC4D8;
+constexpr uint32_t kHintPink = 0xE9B6C7;
+constexpr uint32_t kTilePink = 0xFFCFDF;
+constexpr uint32_t kTilePinkIcon = 0xEE4C86;
+constexpr uint32_t kTileLavender = 0xE0D3FF;
+constexpr uint32_t kTileLavenderIcon = 0x7C63D9;
+constexpr uint32_t kTilePeach = 0xFFD9C2;
+constexpr uint32_t kTilePeachIcon = 0xEE7A41;
+constexpr uint32_t kTileMint = 0xC9EEE4;
+constexpr uint32_t kTileMintIcon = 0x229C82;
 constexpr int kLauncherViewY = 57;
 constexpr int kLauncherViewH = 183;
 constexpr int kLauncherTileW = 98;
@@ -531,9 +535,9 @@ void HomeUI::Build() {
     // Header: live time + date instead of a static title.
     launcher_time_ = lv_label_create(launcher_screen_);
     lv_label_set_text(launcher_time_, "--:--");
-    lv_obj_set_style_text_font(launcher_time_, &font_noto_sans_basic_30_4, 0);
+    lv_obj_set_style_text_font(launcher_time_, &font_launcher_time_32, 0);
     lv_obj_set_style_text_color(launcher_time_, lv_color_hex(kLauncherInk), 0);
-    lv_obj_set_pos(launcher_time_, 17, -1);
+    lv_obj_set_pos(launcher_time_, 18, 7);
 
     launcher_date_ = lv_label_create(launcher_screen_);
     lv_label_set_text(launcher_date_, "--- \xc2\xb7 --- --");
