@@ -24,6 +24,7 @@
 LV_FONT_DECLARE(font_noto_sans_basic_20_4);
 LV_FONT_DECLARE(font_noto_sans_basic_30_4);
 LV_FONT_DECLARE(font_material_symbols_20_4);
+LV_FONT_DECLARE(font_material_symbols_30_4);
 // Custom Chinese UI font generated into the project (see main/assets/fonts).
 // 12px keeps Chinese labels compact on the 240x240 screen; large digits use
 // the board's noto font instead.
@@ -115,13 +116,38 @@ constexpr int kAiTapComboCount = 3;
 constexpr uint32_t kAiReactMs = 3000;
 constexpr int kAiLookStepPx = 6;
 
-// Launcher scroll viewport. The header keeps rows 0-60, cards are 52px tall
-// with 8px gaps so four of them need 232px against a 176px window.
-constexpr int kLauncherViewY = 64;
-constexpr int kLauncherViewH = 176;
-constexpr int kLauncherCardH = 52;
-constexpr int kLauncherGap = 8;
-constexpr int kLauncherStep = kLauncherCardH + kLauncherGap;
+// Launcher: cream-sakura theme. Warm white background with a faint pink wash,
+// deep-plum ink, and four pastel tiles (pink / lavender / peach / mint). The
+// time and date live in the header, so the four apps fit on one screen as a
+// 2x2 grid instead of a scrolling list.
+constexpr uint32_t kLauncherBgTop = 0xFFFBF9;
+constexpr uint32_t kLauncherBgBottom = 0xFFF1F5;
+constexpr uint32_t kLauncherInk = 0x3D2B35;
+constexpr uint32_t kLauncherSubtle = 0xA58B98;
+constexpr uint32_t kTileLabelColor = 0x563A4A;
+constexpr uint32_t kAccentPink = 0xF2628E;
+constexpr uint32_t kPinkSoft = 0xFFE3EC;
+constexpr uint32_t kHintPink = 0xE8C9D4;
+constexpr uint32_t kTilePink = 0xFFE3EC;
+constexpr uint32_t kTilePinkIcon = 0xF56A9B;
+constexpr uint32_t kTileLavender = 0xEEE7FF;
+constexpr uint32_t kTileLavenderIcon = 0x8E7BDB;
+constexpr uint32_t kTilePeach = 0xFFEBDD;
+constexpr uint32_t kTilePeachIcon = 0xF28B5B;
+constexpr uint32_t kTileMint = 0xDFF4EE;
+constexpr uint32_t kTileMintIcon = 0x34A88F;
+constexpr int kLauncherViewY = 57;
+constexpr int kLauncherViewH = 183;
+constexpr int kLauncherTileW = 98;
+constexpr int kLauncherTileH = 78;
+constexpr int kLauncherGap = 10;
+constexpr int kLauncherColX[2] = {16, 126};
+constexpr int kLauncherDiscSize = 42;
+
+// Weekday / month names shared by the clock face and the launcher header.
+const char* const kWeekdays[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+const char* const kMonths[12] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+                                 "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
 
 // Liquid water game.
 //   160x160 canvas centred on the 240x240 panel. The puddle is a closed ring of
@@ -251,58 +277,52 @@ void AddSwipeUpLayer(lv_obj_t* screen, uint32_t hint_color = kHintColor) {
     lv_obj_remove_flag(hint, LV_OBJ_FLAG_CLICKABLE);
 }
 
-// A single launcher card: colored icon badge on the left, title + subtitle.
-lv_obj_t* CreateCard(lv_obj_t* parent, const char* icon, uint32_t badge_color,
-                     const char* title, const char* subtitle,
-                     lv_event_cb_t callback, const lv_font_t* title_font,
-                     const lv_font_t* subtitle_font, const lv_font_t* icon_font) {
-    lv_obj_t* card = lv_obj_create(parent);
-    lv_obj_set_size(card, 208, 52);
-    lv_obj_set_style_radius(card, 16, 0);
-    lv_obj_set_style_bg_color(card, lv_color_hex(kCardColor), 0);
-    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_border_color(card, lv_color_hex(kCardBorderColor), 0);
-    lv_obj_set_style_pad_all(card, 0, 0);
-    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
-    // Card activation goes through the global coordinate router instead of an
-    // LV_EVENT_CLICKED callback: a drag that scrolls the list must not also
-    // open the app under the finger.
-    (void)callback;
+// One launcher tile: pastel rounded block, white icon disc and a short label
+// underneath. Tiles have no click callback on purpose: activation goes through
+// the global coordinate router so a scroll drag never opens the app under the
+// finger (see HandleGlobalRelease).
+lv_obj_t* CreateTile(lv_obj_t* parent, const char* icon, uint32_t tile_color,
+                     uint32_t accent_color, const char* title,
+                     const lv_font_t* label_font, const lv_font_t* icon_font) {
+    lv_obj_t* tile = lv_obj_create(parent);
+    lv_obj_set_size(tile, kLauncherTileW, kLauncherTileH);
+    lv_obj_set_style_radius(tile, 22, 0);
+    lv_obj_set_style_bg_color(tile, lv_color_hex(tile_color), 0);
+    lv_obj_set_style_bg_opa(tile, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(tile, 0, 0);
+    lv_obj_set_style_shadow_width(tile, 0, 0);
+    lv_obj_set_style_outline_width(tile, 0, 0);
+    lv_obj_set_style_pad_all(tile, 0, 0);
+    lv_obj_remove_flag(tile, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(tile, LV_OBJ_FLAG_CLICKABLE);
 
-    lv_obj_t* badge = lv_obj_create(card);
-    lv_obj_set_size(badge, 34, 34);
-    lv_obj_set_style_radius(badge, 17, 0);
-    lv_obj_set_style_bg_color(badge, lv_color_hex(badge_color), 0);
-    lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(badge, 0, 0);
-    lv_obj_set_style_pad_all(badge, 0, 0);
-    lv_obj_align(badge, LV_ALIGN_LEFT_MID, 10, 0);
-    lv_obj_remove_flag(badge, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t* disc = lv_obj_create(tile);
+    lv_obj_set_size(disc, kLauncherDiscSize, kLauncherDiscSize);
+    lv_obj_set_style_radius(disc, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(disc, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_bg_opa(disc, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(disc, 0, 0);
+    lv_obj_set_style_shadow_width(disc, 0, 0);
+    lv_obj_set_style_outline_width(disc, 0, 0);
+    lv_obj_set_style_pad_all(disc, 0, 0);
+    lv_obj_align(disc, LV_ALIGN_TOP_MID, 0, 7);
+    lv_obj_remove_flag(disc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(disc, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t* icon_label = lv_label_create(badge);
+    lv_obj_t* icon_label = lv_label_create(disc);
     lv_label_set_text(icon_label, icon);
     lv_obj_set_style_text_font(icon_label, icon_font, 0);
-    lv_obj_set_style_text_color(icon_label, lv_color_hex(kTextColor), 0);
+    lv_obj_set_style_text_color(icon_label, lv_color_hex(accent_color), 0);
     lv_obj_center(icon_label);
     lv_obj_remove_flag(icon_label, LV_OBJ_FLAG_CLICKABLE);
 
-    lv_obj_t* title_label = lv_label_create(card);
+    lv_obj_t* title_label = lv_label_create(tile);
     lv_label_set_text(title_label, title);
-    lv_obj_set_style_text_font(title_label, title_font, 0);
-    lv_obj_set_style_text_color(title_label, lv_color_hex(kTextColor), 0);
-    lv_obj_align(title_label, LV_ALIGN_TOP_LEFT, 52, 6);
+    lv_obj_set_style_text_font(title_label, label_font, 0);
+    lv_obj_set_style_text_color(title_label, lv_color_hex(kTileLabelColor), 0);
+    lv_obj_align(title_label, LV_ALIGN_BOTTOM_MID, 0, -5);
     lv_obj_remove_flag(title_label, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t* subtitle_label = lv_label_create(card);
-    lv_label_set_text(subtitle_label, subtitle);
-    lv_obj_set_style_text_font(subtitle_label, subtitle_font, 0);
-    lv_obj_set_style_text_color(subtitle_label, lv_color_hex(kSubtleColor), 0);
-    lv_obj_align(subtitle_label, LV_ALIGN_BOTTOM_LEFT, 52, -6);
-    lv_obj_remove_flag(subtitle_label, LV_OBJ_FLAG_CLICKABLE);
-    return card;
+    return tile;
 }
 
 // A solid rounded bar, used to draw the +/- glyphs of a stepper button.
@@ -491,10 +511,8 @@ void HomeUI::BuildClock() {
 
 void HomeUI::Build() {
     // Built after assets are applied, so the display fonts are stable.
-    const lv_font_t* title_font = &font_noto_sans_basic_20_4;
-    const lv_font_t* hero_font = &font_noto_sans_basic_30_4;
-    const lv_font_t* icon_font = &font_material_symbols_20_4;
-    const lv_font_t* subtitle_font = &lv_font_montserrat_14;
+    const lv_font_t* label_font = &lv_font_montserrat_14;
+    const lv_font_t* tile_icon_font = &font_material_symbols_30_4;
 
     // The xiaozhi chat UI was built on the currently active screen.
     ai_screen_ = lv_screen_active();
@@ -505,84 +523,88 @@ void HomeUI::Build() {
 
     // ---- Level 1: launcher ----
     launcher_screen_ = CreateScreen();
-    lv_obj_set_style_text_font(launcher_screen_, title_font, 0);
+    lv_obj_set_style_text_font(launcher_screen_, &font_noto_sans_basic_20_4, 0);
+    lv_obj_set_style_bg_color(launcher_screen_, lv_color_hex(kLauncherBgTop), 0);
+    lv_obj_set_style_bg_grad_color(launcher_screen_, lv_color_hex(kLauncherBgBottom), 0);
+    lv_obj_set_style_bg_grad_dir(launcher_screen_, LV_GRAD_DIR_VER, 0);
 
-    lv_obj_t* title = lv_label_create(launcher_screen_);
-    lv_label_set_text(title, "XueWei");
-    lv_obj_set_style_text_font(title, hero_font, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(kTextColor), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 20, 8);
+    // Header: live time + date instead of a static title.
+    launcher_time_ = lv_label_create(launcher_screen_);
+    lv_label_set_text(launcher_time_, "--:--");
+    lv_obj_set_style_text_font(launcher_time_, &font_noto_sans_basic_30_4, 0);
+    lv_obj_set_style_text_color(launcher_time_, lv_color_hex(kLauncherInk), 0);
+    lv_obj_set_pos(launcher_time_, 17, -1);
 
-    lv_obj_t* subtitle = lv_label_create(launcher_screen_);
-    lv_label_set_text(subtitle, "Choose an app");
-    lv_obj_set_style_text_font(subtitle, subtitle_font, 0);
-    lv_obj_set_style_text_color(subtitle, lv_color_hex(kSubtleColor), 0);
-    lv_obj_align(subtitle, LV_ALIGN_TOP_LEFT, 21, 46);
+    launcher_date_ = lv_label_create(launcher_screen_);
+    lv_label_set_text(launcher_date_, "--- \xc2\xb7 --- --");
+    lv_obj_set_style_text_font(launcher_date_, label_font, 0);
+    lv_obj_set_style_text_color(launcher_date_, lv_color_hex(kLauncherSubtle), 0);
+    lv_obj_set_style_text_letter_space(launcher_date_, 1, 0);
+    lv_obj_set_pos(launcher_date_, 18, 34);
 
-    lv_obj_t* badge = lv_obj_create(launcher_screen_);
-    lv_obj_set_size(badge, 40, 40);
-    lv_obj_set_style_radius(badge, 20, 0);
-    lv_obj_set_style_bg_color(badge, lv_color_hex(kAccentBlue), 0);
-    lv_obj_set_style_bg_opa(badge, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(badge, 0, 0);
-    lv_obj_set_style_pad_all(badge, 0, 0);
-    lv_obj_align(badge, LV_ALIGN_TOP_RIGHT, -20, 18);
-    lv_obj_remove_flag(badge, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
+    // Small heart badge in the top-right corner.
+    lv_obj_t* heart = lv_obj_create(launcher_screen_);
+    lv_obj_set_size(heart, 27, 27);
+    lv_obj_set_style_radius(heart, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(heart, lv_color_hex(kPinkSoft), 0);
+    lv_obj_set_style_bg_opa(heart, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(heart, 0, 0);
+    lv_obj_set_style_shadow_width(heart, 0, 0);
+    lv_obj_set_style_pad_all(heart, 0, 0);
+    lv_obj_align(heart, LV_ALIGN_TOP_RIGHT, -16, 10);
+    lv_obj_remove_flag(heart, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(heart, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t* badge_icon = lv_label_create(badge);
-    lv_label_set_text(badge_icon, MATERIAL_SYMBOLS_ROBOT_2);
-    lv_obj_set_style_text_font(badge_icon, icon_font, 0);
-    lv_obj_set_style_text_color(badge_icon, lv_color_hex(kTextColor), 0);
-    lv_obj_center(badge_icon);
-    lv_obj_remove_flag(badge_icon, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t* heart_icon = lv_label_create(heart);
+    lv_label_set_text(heart_icon, MATERIAL_SYMBOLS_FAVORITE);
+    lv_obj_set_style_text_font(heart_icon, &font_material_symbols_20_4, 0);
+    lv_obj_set_style_text_color(heart_icon, lv_color_hex(kAccentPink), 0);
+    lv_obj_center(heart_icon);
+    lv_obj_remove_flag(heart_icon, LV_OBJ_FLAG_CLICKABLE);
 
-    // Cards live in a LVGL-scrollable viewport. Native scrolling is used here
-    // because the touch panel reports PRESSED/RELEASED to the indev object, but
-    // LV_EVENT_PRESSING only goes to the pressed object - a drag handler on the
-    // indev itself never fires (that is why the first attempt could not scroll).
+    // Tile grid viewport. The 2x2 grid fits without scrolling today; vertical
+    // scrolling stays enabled so more apps can simply append to the next row.
     launcher_view_ = lv_obj_create(launcher_screen_);
     lv_obj_set_size(launcher_view_, 240, kLauncherViewH);
     lv_obj_set_pos(launcher_view_, 0, kLauncherViewY);
     lv_obj_set_style_bg_opa(launcher_view_, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(launcher_view_, 0, 0);
-    lv_obj_set_style_pad_top(launcher_view_, 0, 0);
-    lv_obj_set_style_pad_bottom(launcher_view_, 0, 0);
-    lv_obj_set_style_pad_left(launcher_view_, 0, 0);
-    lv_obj_set_style_pad_right(launcher_view_, 6, 0);
+    lv_obj_set_style_shadow_width(launcher_view_, 0, 0);
+    lv_obj_set_style_outline_width(launcher_view_, 0, 0);
+    lv_obj_set_style_pad_all(launcher_view_, 0, 0);
     lv_obj_set_style_radius(launcher_view_, 0, 0);
     lv_obj_set_scroll_dir(launcher_view_, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(launcher_view_, LV_SCROLLBAR_MODE_ACTIVE);
-    lv_obj_set_style_width(launcher_view_, 3, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(launcher_view_, lv_color_hex(0xCBD5E1), LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(launcher_view_, LV_OPA_COVER, LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(launcher_view_, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_scrollbar_mode(launcher_view_, LV_SCROLLBAR_MODE_OFF);
 
-    lv_obj_t* ai_card = CreateCard(launcher_view_, MATERIAL_SYMBOLS_CHAT_BUBBLE,
-                                   kAccentBlue, "Assistant", "Voice chat",
-                                   OnAiClicked, title_font, subtitle_font, icon_font);
-    lv_obj_set_pos(ai_card, 13, 0);
-    RegisterHotspot(ai_card, kActOpenAi, Page::kLauncher, 0, 4, 4);
+    const int row1 = 0;
+    const int row2 = kLauncherTileH + kLauncherGap;
 
-    lv_obj_t* clock_card = CreateCard(launcher_view_, MATERIAL_SYMBOLS_SCHEDULE,
-                                      kAccentPurple, "Clock", "Time and date",
-                                      OnClockClicked, title_font, subtitle_font,
-                                      icon_font);
-    lv_obj_set_pos(clock_card, 13, kLauncherStep);
-    RegisterHotspot(clock_card, kActOpenClock, Page::kLauncher, 0, 4, 4);
+    lv_obj_t* ai_tile = CreateTile(launcher_view_, MATERIAL_SYMBOLS_CHAT_BUBBLE,
+                                   kTilePink, kTilePinkIcon, "Assistant",
+                                   label_font, tile_icon_font);
+    lv_obj_set_pos(ai_tile, kLauncherColX[0], row1);
+    RegisterHotspot(ai_tile, kActOpenAi, Page::kLauncher, 0, 4, 4);
 
-    lv_obj_t* pomo_card = CreateCard(launcher_view_, MATERIAL_SYMBOLS_ALARM,
-                                     kAccentRed, "Pomodoro", "Focus timer",
-                                     OnPomoClicked, title_font, subtitle_font, icon_font);
-    lv_obj_set_pos(pomo_card, 13, kLauncherStep * 2);
-    RegisterHotspot(pomo_card, kActOpenPomo, Page::kLauncher, 0, 4, 4);
+    lv_obj_t* clock_tile = CreateTile(launcher_view_, MATERIAL_SYMBOLS_SCHEDULE,
+                                      kTileLavender, kTileLavenderIcon, "Clock",
+                                      label_font, tile_icon_font);
+    lv_obj_set_pos(clock_tile, kLauncherColX[1], row1);
+    RegisterHotspot(clock_tile, kActOpenClock, Page::kLauncher, 0, 4, 4);
 
-    lv_obj_t* water_card = CreateCard(launcher_view_, MATERIAL_SYMBOLS_ARROW_DOWNWARD,
-                                      kAccentBlue, "Water", "Tilt to flow",
-                                      OnWaterClicked, title_font, subtitle_font,
-                                      icon_font);
-    lv_obj_set_pos(water_card, 13, kLauncherStep * 3);
-    RegisterHotspot(water_card, kActOpenWater, Page::kLauncher, 0, 4, 4);
+    lv_obj_t* pomo_tile = CreateTile(launcher_view_, MATERIAL_SYMBOLS_ALARM,
+                                     kTilePeach, kTilePeachIcon, "Focus",
+                                     label_font, tile_icon_font);
+    lv_obj_set_pos(pomo_tile, kLauncherColX[0], row2);
+    RegisterHotspot(pomo_tile, kActOpenPomo, Page::kLauncher, 0, 4, 4);
+
+    lv_obj_t* water_tile = CreateTile(launcher_view_, MATERIAL_SYMBOLS_ARROW_DOWNWARD,
+                                      kTileMint, kTileMintIcon, "Water",
+                                      label_font, tile_icon_font);
+    lv_obj_set_pos(water_tile, kLauncherColX[1], row2);
+    RegisterHotspot(water_tile, kActOpenWater, Page::kLauncher, 0, 4, 4);
+
+    // Pink hint bar to match the new theme.
+    AddSwipeUpLayer(launcher_screen_, kHintPink);
 
     // ---- Level 2: clock ----
     BuildClock();
@@ -684,6 +706,39 @@ void HomeUI::ShowLauncherLocked() {
         if (from_app) {
             SetLauncherScroll(launcher_saved_scroll_);
         }
+        UpdateLauncherClock();
+    }
+}
+
+// Refreshes the launcher header time/date. Called while the launcher is
+// visible (and once when it is shown), never while hidden, so hidden screens
+// do not trigger invalidations. The minute/day caches keep the one-second tick
+// from touching the labels unless the displayed text actually changes.
+void HomeUI::UpdateLauncherClock() {
+    if (launcher_time_ == nullptr || launcher_date_ == nullptr) {
+        return;
+    }
+    time_t now = time(nullptr);
+    struct tm tm_now;
+    localtime_r(&now, &tm_now);
+
+    const int minute_key = tm_now.tm_hour * 60 + tm_now.tm_min;
+    if (minute_key != launcher_last_min_) {
+        launcher_last_min_ = minute_key;
+        char time_buf[8];
+        snprintf(time_buf, sizeof(time_buf), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
+        lv_label_set_text(launcher_time_, time_buf);
+    }
+
+    const int day_key = tm_now.tm_yday;
+    if (day_key != launcher_last_day_) {
+        launcher_last_day_ = day_key;
+        const int wd = (tm_now.tm_wday >= 0 && tm_now.tm_wday < 7) ? tm_now.tm_wday : 0;
+        const int mo = (tm_now.tm_mon >= 0 && tm_now.tm_mon < 12) ? tm_now.tm_mon : 0;
+        char date_buf[24];
+        snprintf(date_buf, sizeof(date_buf), "%s \xc2\xb7 %s %02d", kWeekdays[wd],
+                 kMonths[mo], tm_now.tm_mday);
+        lv_label_set_text(launcher_date_, date_buf);
     }
 }
 
@@ -715,6 +770,9 @@ void HomeUI::UpdateClock() {
     if (clock_time_ == nullptr) {
         return;
     }
+    if (active_page_ == Page::kLauncher) {
+        UpdateLauncherClock();
+    }
     time_t now = time(nullptr);
     struct tm tm_now;
     localtime_r(&now, &tm_now);
@@ -727,11 +785,6 @@ void HomeUI::UpdateClock() {
         // Fixed English tables instead of strftime("%a %b"): the C locale would
         // give "Fri Dec" and any other locale would fall outside the glyph set
         // of montserrat_14 (the same trap that made the pomodoro "-" invisible).
-        static const char* const kWeekdays[7] = {"SUN", "MON", "TUE", "WED",
-                                                 "THU", "FRI", "SAT"};
-        static const char* const kMonths[12] = {"JAN", "FEB", "MAR", "APR",
-                                                "MAY", "JUN", "JUL", "AUG",
-                                                "SEP", "OCT", "NOV", "DEC"};
         const int wd = (tm_now.tm_wday >= 0 && tm_now.tm_wday < 7) ? tm_now.tm_wday : 0;
         const int mo = (tm_now.tm_mon >= 0 && tm_now.tm_mon < 12) ? tm_now.tm_mon : 0;
         char date_buf[24];

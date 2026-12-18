@@ -85,6 +85,7 @@ private:
     void ShowLauncherLocked();
     void RememberLauncherScroll();
     void SetLauncherScroll(int offset);
+    void UpdateLauncherClock();
     void ShowAiLocked();
     void ShowClockLocked();
     void ShowPomodoroLocked();
@@ -187,10 +188,16 @@ private:
     std::function<void()> on_chime_;
     std::function<void()> on_wake_;
 
-    // launcher scrolling viewport (vertical list of app cards)
+    // launcher scrolling viewport (vertical grid of app tiles)
     lv_obj_t* launcher_view_ = nullptr;
     int launcher_scroll_base_ = 0;  // scroll_y captured on touch-down
     int launcher_saved_scroll_ = 0; // scroll_y when leaving the launcher for an app
+    // Launcher header shows the live time/date; cached so the labels are only
+    // touched when the minute or the day actually changes.
+    lv_obj_t* launcher_time_ = nullptr;
+    lv_obj_t* launcher_date_ = nullptr;
+    int launcher_last_min_ = -1;
+    int launcher_last_day_ = -1;
 
     // liquid water. A closed ring of boundary points -- not a grid field.
     // The float mask pair is read several times per frame, so it lives in
