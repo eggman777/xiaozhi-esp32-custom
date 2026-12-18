@@ -1,6 +1,7 @@
 #include "home_ui.h"
 
 #include "display.h"
+#include "photo_album.h"
 #include "lvgl_theme.h"
 #include "settings.h"
 #include "board.h"
@@ -119,6 +120,12 @@ constexpr int kAiTapComboCount = 3;
 constexpr uint32_t kAiReactMs = 3000;
 constexpr int kAiLookStepPx = 6;
 
+// TEMPORARY bring-up probe for the album store: mount / scan / decode once at
+// boot and log the result, so serial output proves the pipeline before the
+// page is opened by hand. Verified on hardware 2026-12-18; flip to true to
+// re-check after changing photo_album.cc.
+constexpr bool kAlbumBootSelfTest = false;
+
 // Launcher: peach-cream theme. Warm cream-to-peach wash background with deep
 // warm-brown ink, and four candy tiles (pink / lavender / peach / mint) drawn
 // as soft 3D blocks: vertical light->base gradient on the face plus a 5px
@@ -150,7 +157,29 @@ constexpr uint32_t kTileMint = 0x9FE3D2;
 constexpr uint32_t kTileMintLight = 0xC7F2E8;
 constexpr uint32_t kTileMintDeep = 0x7CD3BE;
 constexpr uint32_t kTileMintIcon = 0x0E987C;
+// 5th tile (Album): sea-salt blue, distinct from the four candy tiles.
+constexpr uint32_t kTileSky = 0xA9D9F7;
+constexpr uint32_t kTileSkyLight = 0xD3ECFD;
+constexpr uint32_t kTileSkyDeep = 0x7FC0EA;
+constexpr uint32_t kTileSkyIcon = 0x1B7FBF;
 constexpr int kTileSidePx = 5; // visible "thickness" at the tile bottom
+
+// Album / desk standee. The photo is shown edge to edge on a black canvas;
+// a small dark pill ("3 / 12") appears on entry and on tap, then fades out of
+// the way so the panel reads as a plain photo frame.
+constexpr uint32_t kAlbumBackdrop = 0x000000;
+constexpr uint32_t kAlbumChipBg = 0x1C1416;
+constexpr lv_opa_t kAlbumChipBgOpa = LV_OPA_80;
+constexpr uint32_t kAlbumChipText = 0xFFFFFF;
+constexpr int kAlbumChipW = 92;
+constexpr int kAlbumChipH = 26;
+constexpr int kAlbumChipY = -14;      // sits just above the bottom edge
+constexpr uint32_t kAlbumChipHoldMs = 1800; // auto-hide delay for the pill
+constexpr int kAlbumSwipePx = 44;     // horizontal flick that changes photo
+constexpr int kAlbumTapSlopPx = 12;   // a tap (not a drag) re-shows the pill
+// Extra scroll room under the last launcher row so the 5th tile clears the
+// bottom edge when the grid is scrolled down.
+constexpr int kLauncherGridPadBottom = 12;
 
 // Launcher micro-interactions. Everything here only invalidates tile-sized
 // regions (<= 98x88 each), so it stays smooth well above 30 fps on SPI 60MHz.
@@ -280,6 +309,7 @@ enum InputAction {
     kActOpenClock,
     kActOpenPomo,
     kActOpenWater,
+    kActOpenAlbum,
     kActPomoSettings,
     kActPomoToggle,
     kActPomoReset,
@@ -442,6 +472,19 @@ void HomeUI::Init(Display* display) {
             return;
         }
         Build();
+    }
+
+    if (kAlbumBootSelfTest) {
+        PhotoAlbum& album = PhotoAlbum::GetInstance();
+        album.Refresh();
+        const int64_t t0 = esp_timer_get_time();
+        const bool ok = album.Render(0, album_buf_);
+        ESP_LOGI(TAG,
+                 "ALBUM_SELFTEST ok=%d count=%d demo=%d in %lld ms psram_free=%u sram_free=%u",
+                 ok, album.Count(), album.UsingDemo(),
+                 static_cast<long long>((esp_timer_get_time() - t0) / 1000),
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)),
+                 static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
     }
 
     // Attach a global touch router to every pointer input device. indev-layer
@@ -645,17 +688,20 @@ void HomeUI::Build() {
     lv_obj_set_style_outline_width(launcher_view_, 0, 0);
     lv_obj_set_style_pad_all(launcher_view_, 0, 0);
     lv_obj_set_style_radius(launcher_view_, 0, 0);
+    lv_obj_set_style_pad_bottom(launcher_view_, kLauncherGridPadBottom, 0);
     lv_obj_set_scroll_dir(launcher_view_, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(launcher_view_, LV_SCROLLBAR_MODE_OFF);
 
     const int row1 = 0;
     const int row2 = kLauncherTileH + kLauncherGap;
+    const int row3 = 2 * (kLauncherTileH + kLauncherGap);
 
     // Tile order matches LauncherTileParts indices: 0 Assistant, 1 Clock,
-    // 2 Focus, 3 Water. Positions are also recorded for the entrance animation.
-    const int tile_x[4] = {kLauncherColX[0], kLauncherColX[1], kLauncherColX[0],
-                           kLauncherColX[1]};
-    const int tile_y[4] = {row1, row1, row2, row2};
+    // 2 Focus, 3 Water, 4 Album. Positions are also recorded for the entrance
+    // animation. The third row scrolls into view inside the viewport.
+    const int tile_x[5] = {kLauncherColX[0], kLauncherColX[1], kLauncherColX[0],
+                           kLauncherColX[1], kLauncherColX[0]};
+    const int tile_y[5] = {row1, row1, row2, row2, row3};
     for (int i = 0; i < kLauncherTileCount; ++i) {
         launcher_tiles_[i].base_x = tile_x[i];
         launcher_tiles_[i].base_y = tile_y[i];
@@ -690,6 +736,13 @@ void HomeUI::Build() {
     lv_obj_set_pos(water_tile, kLauncherColX[1], row2);
     RegisterHotspot(water_tile, kActOpenWater, Page::kLauncher, 0, 4, 4);
 
+    lv_obj_t* album_tile = CreateTile(launcher_view_, &launcher_tiles_[4],
+                                      MATERIAL_SYMBOLS_IMAGE, kTileSky, kTileSkyLight,
+                                      kTileSkyDeep, kTileSkyIcon, "Album", label_font,
+                                      tile_icon_font);
+    lv_obj_set_pos(album_tile, kLauncherColX[0], row3);
+    RegisterHotspot(album_tile, kActOpenAlbum, Page::kLauncher, 0, 4, 4);
+
     // Pink hint bar to match the new theme; kept for the breathing animation.
     launcher_hint_ = AddSwipeUpLayer(launcher_screen_, kHintPink);
 
@@ -699,6 +752,7 @@ void HomeUI::Build() {
     BuildPomodoro();
     BuildPomoSettings();
     BuildWater();
+    BuildAlbum();
 
     ShowLauncherLocked();
 }
@@ -753,12 +807,26 @@ void HomeUI::ShowWater() {
     }
 }
 
+void HomeUI::ShowAlbum() {
+    if (display_ == nullptr) {
+        return;
+    }
+    DisplayLockGuard lock(display_);
+    if (lock) {
+        ShowAlbumLocked();
+    }
+}
+
 bool HomeUI::IsPomodoroActive() const {
     return pomo_running_;
 }
 
 bool HomeUI::IsWaterActive() const {
     return active_page_ == Page::kWater;
+}
+
+bool HomeUI::IsAlbumActive() const {
+    return active_page_ == Page::kAlbum;
 }
 
 void HomeUI::SetChimeCallback(std::function<void()> cb) {
@@ -788,6 +856,7 @@ void HomeUI::ShowLauncherLocked() {
     const bool from_app = (active_page_ != Page::kLauncher);
     active_page_ = Page::kLauncher;
     water_visible_ = false;
+    StopAlbumChipTimer();
     if (launcher_screen_ != nullptr) {
         // Park the tiles at their entrance start state BEFORE loading the
         // screen: the invalidation then merges into the full-screen redraw
@@ -837,6 +906,8 @@ int HomeUI::TileIndexForAction(int action) const {
             return 2;
         case kActOpenWater:
             return 3;
+        case kActOpenAlbum:
+            return 4;
         default:
             return -1;
     }
@@ -1327,6 +1398,23 @@ void HomeUI::HandleGlobalRelease(int x, int y) {
         }
     }
 
+    // Album (desk standee): a horizontal flick steps to the next/previous
+    // photo and wraps around; a tap only brings the counter pill back. Other
+    // drags are swallowed so no button from another page can fire here.
+    if (active_page_ == Page::kAlbum) {
+        const int dx = x - touch_down_x_;
+        const int dy = y - touch_down_y_;
+        const int adx = dx < 0 ? -dx : dx;
+        const int ady = dy < 0 ? -dy : dy;
+        if (adx >= kAlbumSwipePx && adx >= 2 * ady) {
+            ShowAlbumPhoto(album_index_ + (dx < 0 ? 1 : -1));
+            ShowAlbumChip(true);
+        } else if (adx * adx + ady * ady <= kAlbumTapSlopPx * kAlbumTapSlopPx) {
+            ShowAlbumChip(true);
+        }
+        return;
+    }
+
     // AI screen (desk pet): tap = reaction, quick combo = confused/angry,
     // drag = look at the finger. No hotspots live on this page.
     if (active_page_ == Page::kAi) {
@@ -1484,6 +1572,9 @@ void HomeUI::DispatchHotspot(int action, int data) {
             break;
         case kActOpenWater:
             ShowWaterLocked();
+            break;
+        case kActOpenAlbum:
+            ShowAlbumLocked();
             break;
         case kActPomoSettings:
             ShowPomoSettingsLocked();
@@ -2813,4 +2904,154 @@ void HomeUI::WaterTask(void* arg) {
         }
         vTaskDelay(pdMS_TO_TICKS(wait_ms));
     }
+}
+
+// ======================= Album / desk standee =======================
+//
+// One full-bleed 240x240 canvas painted straight from PSRAM; a dark pill that
+// shows the position ("3 / 12", or "DEMO 1 / 3" for the built-in set) on entry
+// and on tap, then hides itself so the board reads as a plain photo frame.
+//
+// P1 interaction: horizontal flick = next/previous photo (wraps around);
+// tap = show the pill; bottom-edge swipe up = back to the launcher (handled by
+// the shared gesture before the album branch in HandleGlobalRelease).
+//
+// Standee behaviour: while the album page is active IsAlbumActive() makes
+// Application::CanEnterSleepMode() return false, and ShowAlbumLocked() wakes
+// the panel, so the board neither dims after 60 s nor powers off after 300 s.
+// Leaving the album releases that hold and normal power saving resumes.
+
+void HomeUI::BuildAlbum() {
+    const size_t bytes = static_cast<size_t>(PhotoAlbum::kOutW) * PhotoAlbum::kOutH * 2;
+    album_buf_ = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (album_buf_ == nullptr) {
+        ESP_LOGE(TAG, "album: no PSRAM for the %u-byte canvas", static_cast<unsigned>(bytes));
+        return;
+    }
+    memset(album_buf_, 0, bytes);
+
+    album_screen_ = CreateScreen();
+    lv_obj_set_style_bg_color(album_screen_, lv_color_hex(kAlbumBackdrop), 0);
+
+    album_canvas_ = lv_canvas_create(album_screen_);
+    lv_obj_set_size(album_canvas_, PhotoAlbum::kOutW, PhotoAlbum::kOutH);
+    lv_canvas_set_buffer(album_canvas_, album_buf_, PhotoAlbum::kOutW, PhotoAlbum::kOutH,
+                         LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_pos(album_canvas_, 0, 0);
+    lv_obj_remove_flag(album_canvas_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(album_canvas_, LV_OBJ_FLAG_SCROLLABLE);
+
+    album_chip_ = lv_obj_create(album_screen_);
+    lv_obj_set_size(album_chip_, kAlbumChipW, kAlbumChipH);
+    lv_obj_set_style_radius(album_chip_, kAlbumChipH / 2, 0);
+    lv_obj_set_style_bg_color(album_chip_, lv_color_hex(kAlbumChipBg), 0);
+    lv_obj_set_style_bg_opa(album_chip_, kAlbumChipBgOpa, 0);
+    lv_obj_set_style_border_width(album_chip_, 0, 0);
+    lv_obj_set_style_shadow_width(album_chip_, 0, 0);
+    lv_obj_set_style_outline_width(album_chip_, 0, 0);
+    lv_obj_set_style_pad_all(album_chip_, 0, 0);
+    lv_obj_align(album_chip_, LV_ALIGN_BOTTOM_MID, 0, kAlbumChipY);
+    lv_obj_remove_flag(album_chip_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(album_chip_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(album_chip_, LV_OBJ_FLAG_HIDDEN);
+
+    album_chip_label_ = lv_label_create(album_chip_);
+    lv_label_set_text(album_chip_label_, "");
+    lv_obj_set_style_text_font(album_chip_label_, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(album_chip_label_, lv_color_hex(kAlbumChipText), 0);
+    lv_obj_center(album_chip_label_);
+    lv_obj_remove_flag(album_chip_label_, LV_OBJ_FLAG_CLICKABLE);
+}
+
+void HomeUI::StopAlbumChipTimer() {
+    if (album_chip_timer_ != nullptr) {
+        lv_timer_delete(album_chip_timer_);
+        album_chip_timer_ = nullptr;
+    }
+}
+
+void HomeUI::OnAlbumChipTimer(lv_timer_t* timer) {
+    (void)timer;
+    HomeUI& self = GetInstance();
+    // One-shot timer: LVGL deletes it right after this callback returns.
+    self.album_chip_timer_ = nullptr;
+    if (self.album_chip_ != nullptr) {
+        lv_obj_add_flag(self.album_chip_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void HomeUI::UpdateAlbumChip() {
+    if (album_chip_label_ == nullptr) {
+        return;
+    }
+    char buf[32];
+    if (album_count_ <= 0 || album_index_ < 0) {
+        snprintf(buf, sizeof(buf), "-- / --");
+    } else if (PhotoAlbum::GetInstance().UsingDemo()) {
+        snprintf(buf, sizeof(buf), "DEMO %d / %d", album_index_ + 1, album_count_);
+    } else {
+        snprintf(buf, sizeof(buf), "%d / %d", album_index_ + 1, album_count_);
+    }
+    lv_label_set_text(album_chip_label_, buf);
+}
+
+void HomeUI::ShowAlbumChip(bool auto_hide) {
+    if (album_chip_ == nullptr) {
+        return;
+    }
+    UpdateAlbumChip();
+    lv_obj_remove_flag(album_chip_, LV_OBJ_FLAG_HIDDEN);
+    StopAlbumChipTimer();
+    if (auto_hide) {
+        album_chip_timer_ = lv_timer_create(OnAlbumChipTimer, kAlbumChipHoldMs, nullptr);
+        if (album_chip_timer_ != nullptr) {
+            lv_timer_set_repeat_count(album_chip_timer_, 1);
+        }
+    }
+}
+
+void HomeUI::ShowAlbumPhoto(int index) {
+    if (album_count_ <= 0 || album_buf_ == nullptr) {
+        return;
+    }
+    int next = index % album_count_;
+    if (next < 0) {
+        next += album_count_;
+    }
+    album_index_ = next;
+    PhotoAlbum::GetInstance().Render(album_index_, album_buf_);
+    UpdateAlbumChip();
+    if (active_page_ == Page::kAlbum && album_canvas_ != nullptr) {
+        // The canvas source buffer changed in place; repaint the whole frame.
+        lv_obj_invalidate(album_canvas_);
+    }
+}
+
+void HomeUI::ShowAlbumLocked() {
+    RememberLauncherScroll();
+    active_page_ = Page::kAlbum;
+    // Album is the desk-standee mode: undo a previous dim right away.
+    if (on_wake_) {
+        on_wake_();
+    }
+    if (album_screen_ == nullptr || album_buf_ == nullptr) {
+        return;
+    }
+    StopAlbumChipTimer();
+
+    PhotoAlbum& album = PhotoAlbum::GetInstance();
+    album.Refresh();
+    album_count_ = album.Count();
+    album_index_ = 0;
+
+    // Decode the first photo BEFORE loading the screen so its very first frame
+    // already shows the image instead of flashing black.
+    if (album_count_ > 0) {
+        album.Render(0, album_buf_);
+    } else {
+        memset(album_buf_, 0, static_cast<size_t>(PhotoAlbum::kOutW) * PhotoAlbum::kOutH * 2);
+    }
+    UpdateAlbumChip();
+    lv_screen_load(album_screen_);
+    ShowAlbumChip(true);
 }

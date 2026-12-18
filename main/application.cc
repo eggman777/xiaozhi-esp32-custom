@@ -1461,6 +1461,12 @@ bool Application::CanEnterSleepMode() {
         return false;
     }
 
+    // The album doubles as a desk standee: the photo must stay lit and the
+    // board must not power itself off while the album page is on screen.
+    if (HomeUI::GetInstance().IsAlbumActive()) {
+        return false;
+    }
+
     if (GetDeviceState() != kDeviceStateIdle) {
         return false;
     }

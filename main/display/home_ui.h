@@ -44,6 +44,7 @@ public:
     void ShowClock();
     void ShowPomodoro();
     void ShowWater();
+    void ShowAlbum();
     void SetReturnHomeCallback(std::function<void()> cb);
     void ReturnHomeFromGesture();
 
@@ -54,6 +55,10 @@ public:
     // True while the liquid-water game is visible. Application uses this to
     // keep the device awake while the user is tilting the board.
     bool IsWaterActive() const;
+
+    // True while the album is visible. Album doubles as a desk standee, so
+    // Application uses this to keep the screen lit and suppress auto power-off.
+    bool IsAlbumActive() const;
 
     // Called when a phase finishes, so the app layer can play the local chime
     // without HomeUI depending on Application.
@@ -73,7 +78,7 @@ private:
     // Which interactive screen is currently visible. The global input router
     // uses this so clicks only hit widgets on the active page, and swipe-to-
     // return works on every level-2 page (including the busy AI chat screen).
-    enum class Page { kLauncher, kAi, kClock, kPomodoro, kPomoSettings, kWater };
+    enum class Page { kLauncher, kAi, kClock, kPomodoro, kPomoSettings, kWater, kAlbum };
 
     // A clickable region resolved by absolute coordinates, independent of
     // LVGL's object hit-testing (which proved unreliable on this panel).
@@ -103,7 +108,7 @@ private:
 
     // launcher micro-interactions (press sink/bounce, staggered entrance,
     // hint-bar breathing). All of them only repaint tile-sized regions.
-    static constexpr int kLauncherTileCount = 4;
+    static constexpr int kLauncherTileCount = 5;
     void StartLauncherEntrance();
     void PrepareLauncherTilesHidden();
     void FinishLauncherEntrance();
@@ -151,6 +156,23 @@ private:
     static void OnWaterClicked(lv_event_t* e);
     static void OnWaterTouchCb(lv_event_t* e);
     static void WaterTask(void* arg);
+
+    // album / desk standee
+    void BuildAlbum();
+    void ShowAlbumLocked();
+    void ShowAlbumPhoto(int index);
+    void ShowAlbumChip(bool auto_hide);
+    void UpdateAlbumChip();
+    void StopAlbumChipTimer();
+    static void OnAlbumChipTimer(lv_timer_t* timer);
+    int album_count_ = 0;
+    int album_index_ = -1;
+    lv_obj_t* album_screen_ = nullptr;
+    lv_obj_t* album_canvas_ = nullptr;
+    uint8_t* album_buf_ = nullptr;       // 240x240 RGB565 canvas buffer, PSRAM
+    lv_obj_t* album_chip_ = nullptr;     // "3 / 12" counter pill
+    lv_obj_t* album_chip_label_ = nullptr;
+    lv_timer_t* album_chip_timer_ = nullptr;
 
     static void OnAiClicked(lv_event_t* e);
     static void OnClockClicked(lv_event_t* e);

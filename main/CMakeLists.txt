@@ -20,9 +20,13 @@ set(SOURCES "audio/audio_codec.cc"
             "display/lcd_display.cc"
             "display/eye_face.cc"
             "display/home_ui.cc"
+            "display/photo_album.cc"
             "assets/fonts/pomo_ui_12.c"
             "assets/fonts/clock_digits_68.c"
             "assets/fonts/launcher_time_32.c"
+            "assets/photos/album_demo_01.c"
+            "assets/photos/album_demo_02.c"
+            "assets/photos/album_demo_03.c"
             "display/oled_display.cc"
             "display/lvgl_display/lvgl_display.cc"
             "display/emote_display.cc"
@@ -1200,6 +1204,13 @@ if(CONFIG_BOARD_TYPE_ESP_VOCAT AND IDF_VERSION_MAJOR LESS 6)
     )
 endif()
 if(CONFIG_BOARD_TYPE_ESP32_P4_FUNCTION_EV_BOARD)
+    list(APPEND MAIN_PRIV_REQUIRES_EXTRA
+        esp_driver_sdmmc
+        sdmmc
+    )
+endif()
+# Waveshare ESP32-S3-Touch-LCD-1.54 的 TF 卡走 SDMMC 4-bit（相册 App 用）
+if(CONFIG_BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_1_54)
     list(APPEND MAIN_PRIV_REQUIRES_EXTRA
         esp_driver_sdmmc
         sdmmc
