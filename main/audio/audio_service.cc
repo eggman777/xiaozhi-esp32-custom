@@ -1,5 +1,6 @@
 #include "audio_service.h"
 #include <esp_log.h>
+#include <cmath>
 #include <cstring>
 
 #define RATE_CVT_CFG(_src_rate, _dest_rate, _channel)                                        \
@@ -307,11 +308,17 @@ void AudioService::AudioInputTask() {
             }
         }
 
-        /* Local recorder capture: raw microphone PCM, 16 kHz mono, 60 ms per callback. */
+        /* Local recorder capture: raw microphone PCM, mono, 60 ms per callback.
+         * Uses the codec's native input rate (24 kHz) so no resampling is applied. */
         if (bits & AS_EVENT_RECORDING_RUNNING) {
-            constexpr int kRecSamples = 16000 * OPUS_FRAME_DURATION_MS / 1000;
+            int capture_rate = 16000;
+            {
+                std::lock_guard<std::mutex> lock(pcm_capture_mutex_);
+                capture_rate = pcm_capture_rate_;
+            }
+            const int kRecSamples = capture_rate * OPUS_FRAME_DURATION_MS / 1000;
             std::vector<int16_t> data;
-            if (ReadAudioData(data, 16000, kRecSamples)) {
+            if (ReadAudioData(data, capture_rate, kRecSamples)) {
                 if (codec_->input_channels() == 2) {
                     const size_t frames = std::min(data.size() / 2, static_cast<size_t>(kRecSamples));
                     std::vector<int16_t> mono(frames);
@@ -372,6 +379,11 @@ void AudioService::AudioOutputTask() {
 
         if (task.playback_id != 0 && callbacks_.on_playback_progress) {
             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
+        }
+
+        // Local recorder clips use playback_id 0x52454000|gen.
+        if ((task.playback_id & 0xFFFFF000u) == 0x52454000u && !task.pcm.empty()) {
+            rec_eq_.Process(task.pcm.data(), task.pcm.size(), codec_->output_sample_rate());
         }
 
         codec_->OutputData(task.pcm);
@@ -825,11 +837,13 @@ bool AudioService::IsPlaybackIdle() {
     return IsPlaybackDrainedLocked();
 }
 
-void AudioService::StartPcmCapture(std::function<void(const int16_t*, size_t)> callback) {
+void AudioService::StartPcmCapture(std::function<void(const int16_t*, size_t)> callback,
+                                   int sample_rate) {
     xEventGroupClearBits(event_group_, AS_EVENT_RECORDING_RUNNING);
     {
         std::lock_guard<std::mutex> lock(pcm_capture_mutex_);
         pcm_capture_cb_ = std::move(callback);
+        pcm_capture_rate_ = sample_rate > 0 ? sample_rate : 16000;
     }
     EnableVoiceProcessing(false);
     EnableWakeWordDetection(false);
@@ -850,6 +864,100 @@ void AudioService::StopPcmCapture() {
     pcm_capture_cb_ = nullptr;
 }
 
+void AudioService::RecPlaybackEq::Configure(int sample_rate) {
+    ready = false;
+    rate = 0;
+    if (sample_rate <= 0) {
+        return;
+    }
+    const float fs = static_cast<float>(sample_rate);
+    const float pi = 3.14159265358979f;
+
+    // Stage 1: 2nd-order high-pass @ 130 Hz (Q 0.707): removes rumble the tiny
+    // speaker cannot reproduce and that otherwise masks speech.
+    {
+        float w0 = 2.0f * pi * 130.0f / fs;
+        float cw = cosf(w0);
+        float alpha = sinf(w0) / (2.0f * 0.707f);
+        float a0 = 1.0f + alpha;
+        hp.b0 = ((1.0f + cw) * 0.5f) / a0;
+        hp.b1 = (-(1.0f + cw)) / a0;
+        hp.b2 = hp.b0;
+        hp.a1 = (-2.0f * cw) / a0;
+        hp.a2 = (1.0f - alpha) / a0;
+        hp.Reset();
+    }
+
+    // Stage 2: peaking -3 dB @ 350 Hz (Q 1.0), cuts the boxy/muddy low-mid.
+    {
+        const float f0 = 350.0f;
+        const float db = -3.0f;
+        const float Q = 1.0f;
+        float A = powf(10.0f, db / 40.0f);
+        float w0 = 2.0f * pi * f0 / fs;
+        float cw = cosf(w0);
+        float alpha = sinf(w0) / (2.0f * Q);
+        float a0 = 1.0f + alpha / A;
+        peak.b0 = (1.0f + alpha * A) / a0;
+        peak.b1 = (-2.0f * cw) / a0;
+        peak.b2 = (1.0f - alpha * A) / a0;
+        peak.a1 = (-2.0f * cw) / a0;
+        peak.a2 = (1.0f - alpha / A) / a0;
+        peak.Reset();
+    }
+
+    // Stage 3: high-shelf @ 3.2 kHz, +5 dB (RBJ cookbook), lifts consonants.
+    {
+        const float f0 = 3200.0f;
+        const float db = 5.0f;
+        const float S = 0.8f;
+        float A = powf(10.0f, db / 40.0f);
+        float w0 = 2.0f * pi * f0 / fs;
+        float cw = cosf(w0);
+        float alpha = sinf(w0) * 0.5f * sqrtf((A + 1.0f / A) * (1.0f / S - 1.0f) + 2.0f);
+        float two_sqrt_a_alpha = 2.0f * sqrtf(A) * alpha;
+        float a0 = (A + 1.0f) - (A - 1.0f) * cw + two_sqrt_a_alpha;
+        shelf.b0 = (A * ((A + 1.0f) + (A - 1.0f) * cw + two_sqrt_a_alpha)) / a0;
+        shelf.b1 = (-2.0f * A * ((A - 1.0f) + (A + 1.0f) * cw)) / a0;
+        shelf.b2 = (A * ((A + 1.0f) + (A - 1.0f) * cw - two_sqrt_a_alpha)) / a0;
+        shelf.a1 = (2.0f * ((A - 1.0f) - (A + 1.0f) * cw)) / a0;
+        shelf.a2 = ((A + 1.0f) - (A - 1.0f) * cw - two_sqrt_a_alpha) / a0;
+        shelf.Reset();
+    }
+    rate = sample_rate;
+    ready = true;
+}
+
+void AudioService::RecPlaybackEq::ResetState() {
+    std::lock_guard<std::mutex> lock(mutex);
+    hp.Reset();
+    peak.Reset();
+    shelf.Reset();
+}
+
+void AudioService::RecPlaybackEq::Process(int16_t* pcm, size_t samples, int sample_rate) {
+    if (pcm == nullptr || samples == 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!ready || rate != sample_rate) {
+        if (sample_rate <= 0) {
+            return;
+        }
+        Configure(sample_rate);
+    }
+    // -2.5 dB pre-attenuation keeps headroom for the +5 dB shelf.
+    constexpr float kTrim = 0.75f;
+    for (size_t i = 0; i < samples; ++i) {
+        float x = hp.Process(static_cast<float>(pcm[i]));
+        x = peak.Process(x);
+        x = shelf.Process(x) * kTrim;
+        if (x > 32767.0f) x = 32767.0f;
+        if (x < -32768.0f) x = -32768.0f;
+        pcm[i] = static_cast<int16_t>(x);
+    }
+}
+
 void AudioService::ResetDecoder() {
     bool notify_drained = false;
     {
@@ -867,6 +975,7 @@ void AudioService::ResetDecoder() {
         notify_drained = MarkPlaybackDrainedLocked();
         audio_queue_cv_.notify_all();
     }
+    rec_eq_.ResetState();
     if (notify_drained && callbacks_.on_playback_drained) {
         callbacks_.on_playback_drained();
     }

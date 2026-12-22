@@ -69,26 +69,78 @@ constexpr uint32_t kRingColor = 0xE2E8F0;
 constexpr uint32_t kStepBtnColor = 0xE1E8F2;
 constexpr uint32_t kStepBtnBorderColor = 0xC7D4E6;
 
-// Clock dial. The page is a watch face rather than a card: a ring of 60 dots at
-// radius 98 (one per second), the elapsed seconds of the current minute filled
-// in the app accent, and a 68px digits-only font for the time. The board fonts
-// stop at 30px, which is why the previous version read as empty.
-constexpr uint32_t kClockBgTop = 0xFBFCFE;
-constexpr uint32_t kClockBgBottom = 0xE7EDF7;
-constexpr uint32_t kClockInk = 0x0F172A;
-constexpr uint32_t kClockDateColor = 0x64748B;
-constexpr uint32_t kClockDotMinorColor = 0xADBACA;  // 59 minute/second marks
-constexpr uint32_t kClockDotMajorColor = 0x7B8BA1;  // every fifth one
-constexpr uint32_t kClockDotPassedColor = 0x8B5CF6; // same purple as the app
-constexpr int kClockDialCx = 120;
-constexpr int kClockDialCy = 116;
-constexpr int kClockDialR = 98;
-constexpr int kClockDotMinorPx = 3;
-constexpr int kClockDotMajorPx = 5;
-// Label centres relative to the screen centre (120,120). The time sits a little
-// above the dial centre so the date line and the bottom of the ring balance.
-constexpr int kClockTimeYOffset = -12;
-constexpr int kClockDateYOffset = 32;
+// Clock app: flip-card desk clock in the launcher's warm peach-cream theme.
+// Two rounded cards (hour / minute) each 88x104 with a 4px deep "side" like the
+// launcher tiles: warm cream face, warm rim, peach-orange accent. The face is
+// split at the hinge line (y = 51): flipping the top half down and the bottom
+// half down is done with two clipped flap objects (see ApplyFlipCardFrame).
+// The second progress is a thin bar under the cards; the alarm entry is a small
+// pill inside the bottom of the layout.
+// Flat cream: the panel is RGB565, so a full-screen vertical gradient over
+// only 240 px quantises into visible ~8 px bands ("uneven" colour). A solid
+// fill is uniform on every screen.
+constexpr uint32_t kClockBg = 0xFFEADB;
+constexpr uint32_t kClockInk = 0x432A20;
+constexpr uint32_t kClockDateColor = 0xA0745C;
+constexpr uint32_t kClockCardFace = 0xFFFCF7;
+constexpr uint32_t kClockCardRim = 0xF3D8C4;
+constexpr uint32_t kClockCardSide = 0xF2C3A5;
+constexpr uint32_t kClockAccent = 0xE25F22;
+constexpr uint32_t kClockColon = 0xE25F22;
+constexpr uint32_t kClockSecTrack = 0xF3D8C4;
+constexpr uint32_t kClockPillBg = 0xFFDCC6;
+constexpr uint32_t kClockPillRim = 0xF2C3A5;
+constexpr uint32_t kClockPillText = 0xB54A18;
+constexpr uint32_t kClockMuted = 0xB8977F;
+constexpr int kFlipCardX[2] = {22, 130};
+constexpr int kFlipCardY = 58;
+constexpr int kFlipCardW = 88;
+constexpr int kFlipCardH = 104;
+constexpr int kFlipFaceInset = 1;          // border drawn by the rim object
+constexpr int kFlipFaceW = kFlipCardW - 2 * kFlipFaceInset;   // 86
+constexpr int kFlipFaceH = kFlipCardH - 2 * kFlipFaceInset;   // 102
+constexpr int kFlipHingeY = kFlipFaceH / 2;                    // 51
+constexpr int kFlipHalfH = kFlipHingeY;                        // 51
+constexpr int kFlipDigitY = (kFlipFaceH - 50) / 2;             // 26 (glyph 50 tall)
+constexpr int kFlipDigitW = kFlipFaceW;
+constexpr int kFlipDigitH = 50;
+constexpr int kFlipSidePx = 4;
+constexpr int kClockFlipMs = 260;          // whole two-phase flip
+constexpr int kClockDateY = 28;
+constexpr int kClockSecBarX = 40;
+constexpr int kClockSecBarY = 178;
+constexpr int kClockSecBarW = 160;
+constexpr int kClockSecBarH = 4;
+constexpr int kClockPillX = 74;
+constexpr int kClockPillY = 190;
+constexpr int kClockPillW = 92;
+constexpr int kClockPillH = 24;
+// Subtle colour on the folding flap: black at up to ~35% opacity.
+constexpr int kFlipShadeMax = 90;
+
+// Alarm pages reuse the clock's warm palette.
+constexpr uint32_t kAlarmRowBg = 0xFFFCF7;
+constexpr uint32_t kAlarmRowRim = 0xF2D8C4;
+constexpr uint32_t kAlarmMuted = 0xA0745C;
+constexpr uint32_t kAlarmDisabled = 0xC9B3A3;
+constexpr uint32_t kAlarmSwitchOff = 0xE6CBB8;
+constexpr uint32_t kAlarmStepBg = 0xFFFCF7;
+constexpr uint32_t kAlarmPillOffRim = 0xEAD0BC;
+constexpr uint32_t kAlarmDanger = 0xD0503A;
+constexpr uint32_t kAlarmWarn = 0xC2521C;
+constexpr uint32_t kAlarmDeleteRim = 0xEBC3B5;
+constexpr uint32_t kRingBg = 0xFFE2CC;
+constexpr uint32_t kRingHalo = 0xFFF0E2;
+// Four 46 px rows (gap 2) from y=36 stop at 226, clear of the swipe hint (230).
+constexpr int kAlarmListRowY = 36;
+constexpr int kAlarmListRowPitch = 48;
+constexpr int kAlarmListRowH = 46;
+constexpr int kAlarmListRowX = 14;
+constexpr int kAlarmListRowW = 212;
+// Hold-to-repeat on the alarm editor steppers (420 ms delay, then 110 ms/step).
+constexpr int kAlarmHoldDelayMs = 420;
+constexpr int kAlarmHoldRepeatMs = 110;
+constexpr int kAlarmHoldSlopPx = 10;
 
 // How far outside a button's expanded rect a tap may land and still be counted.
 // Taps are resolved on RELEASED (see HandleGlobalRelease), and a finger always
@@ -192,6 +244,8 @@ constexpr uint32_t kRecHint = 0x3B4655;
 constexpr int kRecDetailTrackW = 200;
 constexpr int kRecRowH = 26;
 constexpr int kRecListY = 42;
+constexpr int kRecListViewH = 130;  // 5 rows; ends at y=172, clear of the record button
+constexpr int kRecTapSlopPx = 12;
 constexpr int kRecWaveBaseY = 142;
 constexpr int kRecWaveMaxH = 40;
 
@@ -258,6 +312,10 @@ constexpr int kTileFaceH = kLauncherTileH - kTileSidePx;
 const char* const kWeekdays[7] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
 const char* const kMonths[12] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
                                  "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+// Chinese weekday names for the clock face / alarm pages (glyphs come from
+// rec_ui_14, the only font carrying the full common-hanzi set).
+const char* const kWeekdaysCn[7] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+const char* const kAlarmRepeatNames[3] = {"仅一次", "每天", "工作日"};
 
 // Liquid water game.
 //   160x160 canvas centred on the 240x240 panel. The puddle is a closed ring of
@@ -352,6 +410,17 @@ enum InputAction {
     kActNone = 0,
     kActOpenAi,
     kActOpenClock,
+    kActOpenAlarms,
+    kActAlarmAdd,
+    kActAlarmEdit,      // data = alarm index
+    kActAlarmToggle,    // data = alarm index
+    kActAlarmBack,
+    kActAlarmDone,
+    kActAlarmDelete,
+    kActAlarmStep,      // data = column * 2 + (plus ? 1 : 0); column 0 hour, 1 minute
+    kActAlarmRepeat,    // data = repeat mode 0..2
+    kActAlarmDismiss,
+    kActAlarmSnooze,
     kActOpenPomo,
     kActOpenWater,
     kActOpenAlbum,
@@ -505,6 +574,63 @@ lv_obj_t* CreateBar(lv_obj_t* parent, int w, int h, int y_ofs) {
     return bar;
 }
 
+// Plain rounded rectangle with no border, no padding, no scrolling and not
+// clickable. The base block for the clock cards, alarm rows and pills.
+lv_obj_t* MakeBox(lv_obj_t* parent, int x, int y, int w, int h, int radius,
+                  uint32_t color) {
+    lv_obj_t* obj = lv_obj_create(parent);
+    lv_obj_set_pos(obj, x, y);
+    lv_obj_set_size(obj, w, h);
+    lv_obj_set_style_radius(obj, radius, 0);
+    lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(obj, 0, 0);
+    lv_obj_set_style_shadow_width(obj, 0, 0);
+    lv_obj_set_style_outline_width(obj, 0, 0);
+    lv_obj_set_style_pad_all(obj, 0, 0);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    return obj;
+}
+
+// Rounded rectangle with a 1px rim drawn as a border (no padding).
+lv_obj_t* MakeRimBox(lv_obj_t* parent, int x, int y, int w, int h, int radius,
+                     uint32_t fill, uint32_t rim) {
+    lv_obj_t* obj = MakeBox(parent, x, y, w, h, radius, fill);
+    lv_obj_set_style_border_width(obj, 1, 0);
+    lv_obj_set_style_border_color(obj, lv_color_hex(rim), 0);
+    return obj;
+}
+
+// Transparent, non-clickable container that clips its children (half-card
+// windows for the flip cards).
+lv_obj_t* MakeClipWindow(lv_obj_t* parent, int x, int y, int w, int h) {
+    lv_obj_t* win = MakeBox(parent, x, y, w, h, 0, kClockCardFace);
+    lv_obj_set_style_bg_opa(win, LV_OPA_TRANSP, 0);
+    return win;
+}
+
+lv_obj_t* MakeLabel(lv_obj_t* parent, const char* text, const lv_font_t* font,
+                    uint32_t color, int x, int y) {
+    lv_obj_t* label = lv_label_create(parent);
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), 0);
+    lv_obj_set_pos(label, x, y);
+    lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE);
+    return label;
+}
+
+// Label optically centred in its parent bubble (uses the label's own measured
+// size, so it stays centred whatever the font's line height is).
+lv_obj_t* MakeCenteredLabel(lv_obj_t* parent, const char* text, const lv_font_t* font,
+                            uint32_t color) {
+    lv_obj_t* label = MakeLabel(parent, text, font, color, 0, 0);
+    lv_obj_center(label);
+    return label;
+}
+
 }  // namespace
 
 HomeUI& HomeUI::GetInstance() {
@@ -520,6 +646,7 @@ void HomeUI::Init(Display* display) {
     initialized_ = true;
 
     LoadDurations();
+    LoadAlarms();
 
     {
         DisplayLockGuard lock(display_);
@@ -620,64 +747,228 @@ void HomeUI::OnCalibTimer(void* arg) {
     ESP_LOGI("CALIB", "ax=%.3f ay=%.3f az=%.3f |a|=%.2f", ax, ay, az, mag);
 }
 
-// ======================= Clock face =======================
-// The old clock page was a hollow circle with a 30px time in the middle, which
-// on a 240px panel left ~80% of the dial empty. It is redrawn as a watch dial:
-//
-//   * a ring of 60 dots (one per second, every fifth one larger) at r=98
-//   * the elapsed seconds of the current minute are filled in the app accent,
-//     so the dial visibly fills once a minute -- that is the only animation
-//   * the time is rendered with a dedicated 68px digits-only font; the board
-//     fonts top out at 30px, which is what made the page look empty
-//   * weekday + day + month sit under the time like a watch date window
-//
-// The dots are 60 tiny LVGL objects rather than one canvas because only two of
-// them change per second: a canvas would have to be repainted as a whole (and
-// a 240x240 RGB565 canvas does not even fit the internal RAM budget).
+// ======================= Clock app: flip-card face =======================
+// A desk clock in the launcher's warm cream theme. Two blocks (hour, minute)
+// look like the launcher tiles (rounded face + 1px rim + 4px deep side). Each
+// block is split at the hinge line: the top half of the current digit is shown
+// by `top_label`, the bottom half by `bottom_label`, and a flip is two clipped
+// flaps animated by one 0..200 value:
+//   0..100   flap_top (old top half) shrinks 51 -> 0 with its bottom edge pinned
+//            to the hinge; the new top half is already behind it.
+//   100..200 flap_bottom (new bottom half) grows 0 -> 51 from the hinge, covering
+//            the old bottom half.
+// A black shade child on each flap fades in/out to fake the fold lighting.
+// Only the two small flap rects repaint per frame, and a flip happens once a
+// minute, so the SPI bus stays quiet; the second progress bar below is a
+// 160x4 rect updated once a second.
 void HomeUI::BuildClock() {
     clock_screen_ = CreateScreen();
-    lv_obj_set_style_text_font(clock_screen_, &font_noto_sans_basic_20_4, 0);
-    // Very shallow vertical wash: it lifts the dial off the background without
-    // costing anything per second (the gradient is only painted on full redraw).
-    lv_obj_set_style_bg_color(clock_screen_, lv_color_hex(kClockBgTop), 0);
-    lv_obj_set_style_bg_grad_color(clock_screen_, lv_color_hex(kClockBgBottom), 0);
-    lv_obj_set_style_bg_grad_dir(clock_screen_, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_text_font(clock_screen_, &rec_ui_14, 0);
+    lv_obj_set_style_bg_color(clock_screen_, lv_color_hex(kClockBg), 0);
 
-    for (int i = 0; i < kClockDotCount; ++i) {
-        const bool major = (i % 5) == 0;
-        const int size = major ? kClockDotMajorPx : kClockDotMinorPx;
-        const float ang = (-90.0f + 6.0f * i) * 3.14159265f / 180.0f;
-        const int x = kClockDialCx + lroundf(kClockDialR * cosf(ang)) - size / 2;
-        const int y = kClockDialCy + lroundf(kClockDialR * sinf(ang)) - size / 2;
+    clock_date_ = MakeLabel(clock_screen_, "---", &rec_ui_14, kClockDateColor, 0,
+                            kClockDateY);
+    lv_obj_set_width(clock_date_, 240);
+    lv_obj_set_style_text_align(clock_date_, LV_TEXT_ALIGN_CENTER, 0);
 
-        lv_obj_t* dot = lv_obj_create(clock_screen_);
-        lv_obj_set_size(dot, size, size);
-        lv_obj_set_pos(dot, x, y);
-        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(
-            dot, lv_color_hex(major ? kClockDotMajorColor : kClockDotMinorColor), 0);
-        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(dot, 0, 0);
-        lv_obj_set_style_pad_all(dot, 0, 0);
-        lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(dot, LV_OBJ_FLAG_SCROLLABLE);
-        clock_dots_[i] = dot;
+    auto make_digit = [](lv_obj_t* parent, int y) {
+        lv_obj_t* label = lv_label_create(parent);
+        lv_label_set_text(label, "00");
+        lv_obj_set_style_text_font(label, &clock_digits_68, 0);
+        lv_obj_set_style_text_color(label, lv_color_hex(kClockInk), 0);
+        lv_obj_set_size(label, kFlipDigitW, kFlipDigitH);
+        lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
+        lv_obj_set_pos(label, 0, y);
+        lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE);
+        return label;
+    };
+    auto make_shade = [](lv_obj_t* parent) {
+        lv_obj_t* shade = MakeBox(parent, 0, 0, kFlipFaceW, kFlipHalfH, 0, 0x000000);
+        lv_obj_set_style_bg_opa(shade, LV_OPA_TRANSP, 0);
+        return shade;
+    };
+
+    for (int i = 0; i < kClockCardCount; ++i) {
+        const int x = kFlipCardX[i];
+        FlipCard& card = clock_cards_[i];
+
+        // Deep side peeking 4px below the rim (launcher-tile thickness).
+        MakeBox(clock_screen_, x, kFlipCardY + kFlipSidePx, kFlipCardW, kFlipCardH,
+                18, kClockCardSide);
+        lv_obj_t* rim = MakeRimBox(clock_screen_, x, kFlipCardY, kFlipCardW,
+                                   kFlipCardH, 18, kClockCardRim, kClockCardRim);
+        lv_obj_t* face = MakeBox(rim, kFlipFaceInset, kFlipFaceInset, kFlipFaceW,
+                                 kFlipFaceH, 17, kClockCardFace);
+        lv_obj_set_style_clip_corner(face, true, 0);
+        card.face = face;
+
+        // Static half windows. Glyph is 50px tall and centred in the 102px face,
+        // so the top window shows rows 26..51 and the bottom one 51..76.
+        lv_obj_t* top_win = MakeClipWindow(face, 0, 0, kFlipFaceW, kFlipHalfH);
+        card.top_label = make_digit(top_win, kFlipDigitY);
+        lv_obj_t* bottom_win =
+            MakeClipWindow(face, 0, kFlipHingeY, kFlipFaceW, kFlipHalfH);
+        card.bottom_label = make_digit(bottom_win, kFlipDigitY - kFlipHingeY);
+
+        // Top flap: pinned to the hinge, shrinks upward toward it.
+        card.flap_top = MakeBox(face, 0, 0, kFlipFaceW, kFlipHalfH, 0, kClockCardFace);
+        card.flap_top_label = make_digit(card.flap_top, kFlipDigitY);
+        card.shade_top = make_shade(card.flap_top);
+        lv_obj_add_flag(card.flap_top, LV_OBJ_FLAG_HIDDEN);
+
+        // Bottom flap: pinned to the hinge, grows downward from it.
+        card.flap_bottom =
+            MakeBox(face, 0, kFlipHingeY, kFlipFaceW, 0, 0, kClockCardFace);
+        card.flap_bottom_label = make_digit(card.flap_bottom, kFlipDigitY - kFlipHingeY);
+        card.shade_bottom = make_shade(card.flap_bottom);
+        lv_obj_add_flag(card.flap_bottom, LV_OBJ_FLAG_HIDDEN);
+
+        snprintf(card.cur, sizeof(card.cur), "00");
+        card.animating = false;
     }
 
-    clock_time_ = lv_label_create(clock_screen_);
-    lv_label_set_text(clock_time_, "--:--");
-    lv_obj_set_style_text_font(clock_time_, &clock_digits_68, 0);
-    lv_obj_set_style_text_color(clock_time_, lv_color_hex(kClockInk), 0);
-    lv_obj_align(clock_time_, LV_ALIGN_CENTER, 0, kClockTimeYOffset);
+    // Colon: two peach-orange dots between the cards, centred on the digit line.
+    for (int i = 0; i < 2; ++i) {
+        MakeBox(clock_screen_, 116, 92 + i * 26, 8, 8, 4, kClockColon);
+    }
 
-    clock_date_ = lv_label_create(clock_screen_);
-    lv_label_set_text(clock_date_, "--- -- ---");
-    lv_obj_set_style_text_font(clock_date_, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(clock_date_, lv_color_hex(kClockDateColor), 0);
-    lv_obj_set_style_text_letter_space(clock_date_, 2, 0);
-    lv_obj_align(clock_date_, LV_ALIGN_CENTER, 0, kClockDateYOffset);
+    // Second progress track + fill (the fill width is set once per second).
+    MakeBox(clock_screen_, kClockSecBarX, kClockSecBarY, kClockSecBarW, kClockSecBarH, 2,
+            kClockSecTrack);
+    clock_sec_fill_ =
+        MakeBox(clock_screen_, kClockSecBarX, kClockSecBarY, 4, kClockSecBarH, 2,
+                kClockAccent);
 
-    AddSwipeUpLayer(clock_screen_, kHintColorLight);
+    // Alarm entry pill: bell icon + next alarm time (or the label "闹钟").
+    clock_alarm_pill_ = MakeRimBox(clock_screen_, kClockPillX, kClockPillY, kClockPillW,
+                                   kClockPillH, kClockPillH / 2, kClockPillBg, kClockPillRim);
+    // Icon + label centred as one group, so the pill stays balanced whether the
+    // label reads "闹钟" or a time such as "07:30".
+    lv_obj_set_flex_flow(clock_alarm_pill_, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(clock_alarm_pill_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                         LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(clock_alarm_pill_, 3, 0);
+    lv_obj_t* bell = MakeCenteredLabel(clock_alarm_pill_, MATERIAL_SYMBOLS_ALARM,
+                                       &font_material_symbols_20_4, kClockAccent);
+    (void)bell;
+    clock_alarm_label_ = MakeCenteredLabel(clock_alarm_pill_, "闹钟", &rec_ui_14,
+                                           kClockPillText);
+    RegisterHotspot(clock_alarm_pill_, kActOpenAlarms, Page::kClock, 0, 10, 10);
+
+    AddSwipeUpLayer(clock_screen_, kHintPink);
+    clock_last_min_key_ = -1;
+    clock_last_day_ = -1;
+    UpdateClockAlarmPill();
+}
+
+// Snap a card to its final state for a new value; no animation.
+void HomeUI::SetFlipCardText(int index, const char* text, bool animate) {
+    if (index < 0 || index >= kClockCardCount) {
+        return;
+    }
+    FlipCard& card = clock_cards_[index];
+    if (card.face == nullptr) {
+        return;
+    }
+    if (!animate) {
+        FinishFlipCard(card);
+        snprintf(card.cur, sizeof(card.cur), "%s", text);
+        lv_label_set_text(card.top_label, card.cur);
+        lv_label_set_text(card.bottom_label, card.cur);
+        return;
+    }
+    if (strcmp(card.cur, text) == 0 && !card.animating) {
+        return;
+    }
+    // If a previous flip is still running, land it first so the new flip starts
+    // from a clean state.
+    if (card.animating) {
+        FinishFlipCard(card);
+    }
+    char old_text[4];
+    snprintf(old_text, sizeof(old_text), "%s", card.cur);
+    snprintf(card.cur, sizeof(card.cur), "%s", text);
+    if (strcmp(old_text, card.cur) == 0) {
+        return;
+    }
+    lv_label_set_text(card.top_label, card.cur);       // new top, revealed
+    lv_label_set_text(card.bottom_label, old_text);    // old bottom, covered later
+    lv_label_set_text(card.flap_top_label, old_text);  // old top folds down
+    lv_label_set_text(card.flap_bottom_label, card.cur);  // new bottom unfolds
+
+    // Start pose: top flap full (covers top half), bottom flap empty.
+    lv_obj_remove_flag(card.flap_top, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_y(card.flap_top, 0);
+    lv_obj_set_height(card.flap_top, kFlipHalfH);
+    lv_obj_set_pos(card.flap_top_label, 0, kFlipDigitY);
+    lv_obj_set_style_bg_opa(card.shade_top, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(card.flap_bottom, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_height(card.flap_bottom, 0);
+    card.animating = true;
+
+    lv_anim_delete(&card, OnClockFlipAnim);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, &card);
+    lv_anim_set_exec_cb(&a, OnClockFlipAnim);
+    lv_anim_set_values(&a, 0, 200);
+    lv_anim_set_duration(&a, kClockFlipMs);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+}
+
+void HomeUI::FinishFlipCard(FlipCard& card) {
+    lv_anim_delete(&card, OnClockFlipAnim);
+    card.animating = false;
+    if (card.face == nullptr) {
+        return;
+    }
+    lv_label_set_text(card.top_label, card.cur);
+    lv_label_set_text(card.bottom_label, card.cur);
+    lv_obj_add_flag(card.flap_top, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(card.flap_bottom, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_bg_opa(card.shade_top, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_opa(card.shade_bottom, LV_OPA_TRANSP, 0);
+}
+
+// value 0..200: 0..100 folds the old top half down; 100..200 unfolds the new
+// bottom half down. See the BuildClock header comment.
+void HomeUI::ApplyFlipCardFrame(FlipCard& card, int32_t value) {
+    if (card.face == nullptr) {
+        return;
+    }
+    if (value <= 100) {
+        const int t = value;                       // 0..100
+        const int h = (kFlipHalfH * (100 - t) + 50) / 100;
+        lv_obj_set_y(card.flap_top, kFlipHingeY - h);
+        lv_obj_set_height(card.flap_top, h);
+        // Keep the glyph pinned to its resting face row: the flap top sits at
+        // hinge - h, so the local offset is kFlipDigitY - (hinge - h).
+        lv_obj_set_pos(card.flap_top_label, 0, kFlipDigitY - (kFlipHingeY - h));
+        lv_obj_set_style_bg_opa(card.shade_top,
+                                static_cast<lv_opa_t>(kFlipShadeMax * t / 100), 0);
+        lv_obj_add_flag(card.flap_bottom, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        const int t = value - 100;                 // 0..100
+        if (!lv_obj_has_flag(card.flap_top, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(card.flap_top, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_bg_opa(card.shade_top, LV_OPA_TRANSP, 0);
+        }
+        const int h = (kFlipHalfH * t + 50) / 100;
+        lv_obj_remove_flag(card.flap_bottom, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_height(card.flap_bottom, h);
+        lv_obj_set_style_bg_opa(card.shade_bottom,
+                                static_cast<lv_opa_t>(kFlipShadeMax * (100 - t) / 100), 0);
+    }
+    if (value >= 200) {
+        FinishFlipCard(card);
+    }
+}
+
+void HomeUI::OnClockFlipAnim(void* var, int32_t value) {
+    auto* card = static_cast<FlipCard*>(var);
+    GetInstance().ApplyFlipCardFrame(*card, value);
 }
 
 void HomeUI::Build() {
@@ -809,8 +1100,9 @@ void HomeUI::Build() {
     // Pink hint bar to match the new theme; kept for the breathing animation.
     launcher_hint_ = AddSwipeUpLayer(launcher_screen_, kHintPink);
 
-    // ---- Level 2: clock ----
+    // ---- Level 2: clock (alarm list / editor / ringing live inside it) ----
     BuildClock();
+    BuildAlarms();
 
     BuildPomodoro();
     BuildPomoSettings();
@@ -900,6 +1192,11 @@ bool HomeUI::IsRecorderActive() const {
            active_page_ == Page::kRecorderName;
 }
 
+bool HomeUI::IsClockActive() const {
+    return active_page_ == Page::kClock || active_page_ == Page::kAlarmList ||
+           active_page_ == Page::kAlarmEdit || active_page_ == Page::kRing;
+}
+
 void HomeUI::ShowRecorder() {
     if (display_ == nullptr) {
         return;
@@ -920,6 +1217,10 @@ void HomeUI::SetRecorderExitCallback(std::function<void()> cb) {
 
 void HomeUI::SetChimeCallback(std::function<void()> cb) {
     on_chime_ = std::move(cb);
+}
+
+void HomeUI::SetAlarmSoundCallback(std::function<void()> cb) {
+    on_alarm_sound_ = std::move(cb);
 }
 
 void HomeUI::SetWakeCallback(std::function<void()> cb) {
@@ -1234,85 +1535,154 @@ void HomeUI::ShowAiLocked() {
 void HomeUI::ShowClockLocked() {
     LeaveAlbumIfNeededLocked();
     RememberLauncherScroll();
+    StopAlarmHold();
     active_page_ = Page::kClock;
+    if (on_wake_) {
+        on_wake_();
+    }
     if (clock_screen_ != nullptr) {
-        // Force the whole dot ring to be repainted: the second cache is dropped
-        // while another page is visible.
-        clock_last_sec_ = -1;
+        // Paint the face instantly for the current minute (no flip on entry).
+        time_t now = time(nullptr);
+        struct tm tm_now;
+        localtime_r(&now, &tm_now);
+        char hour_buf[4];
+        char min_buf[4];
+        snprintf(hour_buf, sizeof(hour_buf), "%02d", tm_now.tm_hour);
+        snprintf(min_buf, sizeof(min_buf), "%02d", tm_now.tm_min);
+        SetFlipCardText(0, hour_buf, false);
+        SetFlipCardText(1, min_buf, false);
+        clock_last_min_key_ = tm_now.tm_hour * 60 + tm_now.tm_min;
+        UpdateClockAlarmPill();
         lv_screen_load(clock_screen_);
         UpdateClock();
     }
 }
 
 void HomeUI::UpdateClock() {
-    if (clock_time_ == nullptr) {
-        return;
-    }
     if (active_page_ == Page::kLauncher) {
         UpdateLauncherClock();
+    }
+
+    // Ringing: replay the chime every 3 s and auto-snooze/dismiss after the
+    // timeout. The ringing page covers the clock face, so the flip bookkeeping
+    // is dropped while it is up.
+    if (alarm_ringing_) {
+        const int ticks =
+            static_cast<int>((esp_timer_get_time() - alarm_ring_start_us_) / 1000000);
+        const int chime_index = ticks / 3;
+        if (chime_index != alarm_ring_chime_tick_) {
+            alarm_ring_chime_tick_ = chime_index;
+            if (on_alarm_sound_) {
+                on_alarm_sound_();
+            }
+        }
+        if (ticks >= kAlarmRingTimeoutS) {
+            if (alarm_snooze_count_ < kAlarmSnoozeMax) {
+                SnoozeAlarmLocked();
+            } else {
+                DismissAlarmLocked(true);
+            }
+        }
+        clock_last_min_key_ = -1;
+        return;
+    }
+    CheckAlarmsTick();
+    if (alarm_ringing_) {
+        clock_last_min_key_ = -1;
+        return;
+    }
+
+    if (clock_screen_ == nullptr) {
+        return;
     }
     time_t now = time(nullptr);
     struct tm tm_now;
     localtime_r(&now, &tm_now);
 
-    char time_buf[8];
-    snprintf(time_buf, sizeof(time_buf), "%02d:%02d", tm_now.tm_hour, tm_now.tm_min);
-    lv_label_set_text(clock_time_, time_buf);
-
     if (clock_date_ != nullptr) {
-        // Fixed English tables instead of strftime("%a %b"): the C locale would
-        // give "Fri Dec" and any other locale would fall outside the glyph set
-        // of montserrat_14 (the same trap that made the pomodoro "-" invisible).
-        const int wd = (tm_now.tm_wday >= 0 && tm_now.tm_wday < 7) ? tm_now.tm_wday : 0;
-        const int mo = (tm_now.tm_mon >= 0 && tm_now.tm_mon < 12) ? tm_now.tm_mon : 0;
-        char date_buf[24];
-        snprintf(date_buf, sizeof(date_buf), "%s %02d %s", kWeekdays[wd],
-                 tm_now.tm_mday, kMonths[mo]);
-        lv_label_set_text(clock_date_, date_buf);
+        const int day_key = tm_now.tm_yday;
+        if (day_key != clock_last_day_) {
+            clock_last_day_ = day_key;
+            const int wd = (tm_now.tm_wday >= 0 && tm_now.tm_wday < 7) ? tm_now.tm_wday : 0;
+            char date_buf[32];
+            snprintf(date_buf, sizeof(date_buf), "%d月%d日 %s", tm_now.tm_mon + 1,
+                     tm_now.tm_mday, kWeekdaysCn[wd]);
+            lv_label_set_text(clock_date_, date_buf);
+        }
     }
 
-    // The dot ring only needs touching while the face is on screen. Leaving the
-    // page resets the cached second, so coming back repaints the whole ring.
+    // The face only flips while it is on screen; leaving the page resets the
+    // minute cache so re-entering paints instantly in ShowClockLocked().
     if (active_page_ != Page::kClock) {
-        clock_last_sec_ = -1;
+        clock_last_min_key_ = -1;
         return;
     }
-    if (tm_now.tm_sec != clock_last_sec_) {
-        UpdateClockDots(tm_now.tm_sec);
+
+    const int minute_key = tm_now.tm_hour * 60 + tm_now.tm_min;
+    if (minute_key != clock_last_min_key_) {
+        clock_last_min_key_ = minute_key;
+        char hour_buf[4];
+        char min_buf[4];
+        snprintf(hour_buf, sizeof(hour_buf), "%02d", tm_now.tm_hour);
+        snprintf(min_buf, sizeof(min_buf), "%02d", tm_now.tm_min);
+        SetFlipCardText(0, hour_buf, true);
+        SetFlipCardText(1, min_buf, true);
+        UpdateClockAlarmPill();
+    }
+    UpdateClockSeconds(tm_now.tm_sec);
+}
+
+// The second bar is a 160x4 fill growing left to right once per second.
+void HomeUI::UpdateClockSeconds(int sec) {
+    if (clock_sec_fill_ == nullptr) {
+        return;
+    }
+    int w = (sec * kClockSecBarW) / 60;
+    if (w < kClockSecBarH) {
+        w = kClockSecBarH;
+    }
+    if (lv_obj_get_width(clock_sec_fill_) != w) {
+        lv_obj_set_width(clock_sec_fill_, w);
     }
 }
 
-// Repaints the second marks. A full repaint happens once per minute (and when
-// the face is shown); between those, one or two dots change, so a second costs
-// two tiny invalidated areas instead of a 240x240 redraw.
-void HomeUI::UpdateClockDots(int sec) {
-    if (clock_dots_[0] == nullptr) {
+// Alarm entry pill: shows the snooze time if one is pending, otherwise the
+// nearest enabled alarm, otherwise just the label "闹钟".
+void HomeUI::UpdateClockAlarmPill() {
+    if (clock_alarm_label_ == nullptr) {
         return;
     }
-    const bool full = (clock_last_sec_ < 0) || (sec < clock_last_sec_);
-
-    auto paint = [this](int index, bool passed) {
-        lv_obj_t* dot = clock_dots_[index];
-        if (dot == nullptr) {
-            return;
+    char buf[16];
+    bool found = false;
+    if (alarm_snooze_deadline_ > 0) {
+        time_t s = static_cast<time_t>(alarm_snooze_deadline_);
+        struct tm t;
+        localtime_r(&s, &t);
+        snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
+        found = true;
+    } else if (AlarmTimeSynced()) {
+        time_t now = time(nullptr);
+        time_t best = 0;
+        for (int i = 0; i < alarm_count_; ++i) {
+            if (!alarms_[i].enabled) {
+                continue;
+            }
+            time_t cand = 0;
+            if (!AlarmNextOccurrence(alarms_[i], now, &cand)) {
+                continue;
+            }
+            if (!found || cand < best) {
+                best = cand;
+                found = true;
+            }
         }
-        const bool major = (index % 5) == 0;
-        const uint32_t color = passed
-                                   ? kClockDotPassedColor
-                                   : (major ? kClockDotMajorColor : kClockDotMinorColor);
-        lv_obj_set_style_bg_color(dot, lv_color_hex(color), 0);
-    };
-
-    if (full) {
-        for (int i = 0; i < kClockDotCount; ++i) {
-            paint(i, i <= sec);
-        }
-    } else {
-        for (int i = clock_last_sec_ + 1; i <= sec && i < kClockDotCount; ++i) {
-            paint(i, true);
+        if (found) {
+            struct tm t;
+            localtime_r(&best, &t);
+            snprintf(buf, sizeof(buf), "%02d:%02d", t.tm_hour, t.tm_min);
         }
     }
-    clock_last_sec_ = sec;
+    lv_label_set_text(clock_alarm_label_, found ? buf : "闹钟");
 }
 
 void HomeUI::SetReturnHomeCallback(std::function<void()> cb) {
@@ -1331,6 +1701,21 @@ void HomeUI::ReturnHomeFromGesture() {
 // edited durations, matching what the "完成" button does -- otherwise a
 // gesture-back would silently discard the changes.
 void HomeUI::GoBackFromGesture() {
+    // Alarm pages pop one level at a time; the ringing page treats the swipe as
+    // "dismiss".
+    if (active_page_ == Page::kRing) {
+        DismissAlarmLocked(true);
+        return;
+    }
+    if (active_page_ == Page::kAlarmEdit) {
+        CommitAlarmEditLocked();
+        ShowAlarmListLocked();
+        return;
+    }
+    if (active_page_ == Page::kAlarmList) {
+        ShowClockLocked();
+        return;
+    }
     if (active_page_ == Page::kPomoSettings) {
         SaveDurations();
         ShowPomodoroLocked();
@@ -1395,6 +1780,12 @@ void HomeUI::HandleGlobalPress(int x, int y) {
                 SetLauncherTilePressed(tile_idx, true, kPressDownMs);
             }
         }
+    } else if (active_page_ == Page::kRecorderList && rec_list_view_ != nullptr) {
+        rec_list_scroll_base_ = lv_obj_get_scroll_y(rec_list_view_);
+        rec_row_pressed_ = RecorderRowAt(x, y);
+        if (rec_row_pressed_ >= 0) {
+            UpdateRecorderListRowsLocked();  // highlight the row under the finger
+        }
     } else if (active_page_ == Page::kAi) {
         ai_dragging_ = false;
         ai_look_x_ = x;
@@ -1406,6 +1797,18 @@ void HomeUI::HandleGlobalPress(int x, int y) {
         album_long_timer_ = lv_timer_create(OnAlbumLongPress, kAlbumLongPressMs, nullptr);
         if (album_long_timer_ != nullptr) {
             lv_timer_set_repeat_count(album_long_timer_, 1);
+        }
+    } else if (active_page_ == Page::kAlarmEdit) {
+        // Holding an hour/minute stepper repeats it after a short delay.
+        StopAlarmHold();
+        const int best = HitTestHotspot(x, y);
+        if (best >= 0 && hotspots_[best].action == kActAlarmStep) {
+            alarm_hold_data_ = hotspots_[best].data;
+            alarm_hold_fired_ = false;
+            alarm_hold_delay_ = lv_timer_create(OnAlarmHoldDelay, kAlarmHoldDelayMs, this);
+            if (alarm_hold_delay_ != nullptr) {
+                lv_timer_set_repeat_count(alarm_hold_delay_, 1);
+            }
         }
     }
 }
@@ -1421,6 +1824,14 @@ void HomeUI::HandleGlobalMove(int x, int y) {
             StopAlbumLongTimer();  // a moving finger is a flick, not a long press
         }
     }
+    if (active_page_ == Page::kAlarmEdit &&
+        (alarm_hold_delay_ != nullptr || alarm_hold_repeat_ != nullptr)) {
+        const int dx = x - touch_down_x_;
+        const int dy = y - touch_down_y_;
+        if (dx * dx + dy * dy > kAlarmHoldSlopPx * kAlarmHoldSlopPx) {
+            StopAlarmHold();  // finger slid off the stepper: cancel the hold
+        }
+    }
     if (active_page_ == Page::kLauncher && launcher_pressed_tile_ >= 0) {
         const int dx = x - touch_down_x_;
         const int dy = y - touch_down_y_;
@@ -1428,6 +1839,14 @@ void HomeUI::HandleGlobalMove(int x, int y) {
             const int tile_idx = launcher_pressed_tile_;
             launcher_pressed_tile_ = -1;
             SetLauncherTilePressed(tile_idx, false, kPressCancelMs);
+        }
+    }
+    if (active_page_ == Page::kRecorderList && rec_list_view_ != nullptr &&
+        rec_row_pressed_ >= 0) {
+        const int delta = lv_obj_get_scroll_y(rec_list_view_) - rec_list_scroll_base_;
+        if (delta > 2 || delta < -2) {
+            rec_row_pressed_ = -1;  // the touch became a scroll
+            UpdateRecorderListRowsLocked();
         }
     }
     if (active_page_ == Page::kAi && touch_down_valid_ && display_ != nullptr) {
@@ -1493,6 +1912,16 @@ void HomeUI::HandleGlobalRelease(int x, int y) {
         }
     }
 
+    // Alarm editor steppers: a press that turned into a hold already stepped
+    // the value, so swallow its release instead of adding one more step.
+    if (active_page_ == Page::kAlarmEdit) {
+        const bool fired = alarm_hold_fired_;
+        StopAlarmHold();
+        if (fired) {
+            return;
+        }
+    }
+
     // A drag on the launcher scrolls the list and must never open a card.
     if (active_page_ == Page::kLauncher && launcher_view_ != nullptr) {
         const int delta = lv_obj_get_scroll_y(launcher_view_) - launcher_scroll_base_;
@@ -1501,6 +1930,31 @@ void HomeUI::HandleGlobalRelease(int x, int y) {
                 const int tile_idx = launcher_pressed_tile_;
                 launcher_pressed_tile_ = -1;
                 SetLauncherTilePressed(tile_idx, false, kPressCancelMs);
+            }
+            return;
+        }
+    }
+
+    // Recorder list: a drag scrolls (LVGL owns the gesture), a tap opens the
+    // item under the finger. Releases that started inside the viewport are
+    // consumed here so the record button's expanded hotspot below can never
+    // fire underneath the list.
+    if (active_page_ == Page::kRecorderList && rec_list_view_ != nullptr) {
+        const bool from_list = touch_down_y_ >= kRecListY &&
+                               touch_down_y_ < kRecListY + kRecListViewH;
+        if (from_list || rec_row_pressed_ >= 0) {
+            const int dx = x - touch_down_x_;
+            const int dy = y - touch_down_y_;
+            const int delta = lv_obj_get_scroll_y(rec_list_view_) - rec_list_scroll_base_;
+            const int open_idx = rec_row_pressed_;
+            rec_row_pressed_ = -1;
+            UpdateRecorderListRowsLocked();
+            if (delta > 3 || delta < -3) {
+                return;  // scrolled: not a tap
+            }
+            if (from_list && dx * dx + dy * dy <= kRecTapSlopPx * kRecTapSlopPx &&
+                open_idx >= 0 && open_idx < static_cast<int>(rec_list_items_.size())) {
+                ShowRecorderDetailLocked(rec_list_items_[open_idx].id);
             }
             return;
         }
@@ -1714,6 +2168,61 @@ void HomeUI::DispatchHotspot(int action, int data) {
         case kActOpenClock:
             ShowClockLocked();
             break;
+        case kActOpenAlarms:
+            ShowAlarmListLocked();
+            break;
+        case kActAlarmAdd:
+            if (alarm_count_ < kMaxAlarms) {
+                ShowAlarmEditLocked(alarm_count_, true);
+            }
+            break;
+        case kActAlarmEdit:
+            if (data >= 0 && data < alarm_count_) {
+                ShowAlarmEditLocked(data, false);
+            }
+            break;
+        case kActAlarmToggle:
+            ToggleAlarmLocked(data);
+            break;
+        case kActAlarmBack:
+        case kActAlarmDone:
+            CommitAlarmEditLocked();
+            ShowAlarmListLocked();
+            break;
+        case kActAlarmDelete:
+            if (!alarm_edit_is_new_ && alarm_edit_index_ >= 0 &&
+                alarm_edit_index_ < alarm_count_) {
+                for (int i = alarm_edit_index_; i + 1 < alarm_count_; ++i) {
+                    alarms_[i] = alarms_[i + 1];
+                }
+                alarm_count_--;
+                SaveAlarms();
+            }
+            ShowAlarmListLocked();
+            break;
+        case kActAlarmStep: {
+            const int col = data / 2;
+            const int step = (data % 2) == 1 ? 1 : -1;
+            if (col == 0) {
+                alarm_edit_hour_ = (alarm_edit_hour_ + step + 24) % 24;
+            } else {
+                alarm_edit_min_ = (alarm_edit_min_ + step + 60) % 60;
+            }
+            UpdateAlarmEditUi();
+            break;
+        }
+        case kActAlarmRepeat:
+            if (data >= 0 && data < 3) {
+                alarm_edit_repeat_ = data;
+                UpdateAlarmEditUi();
+            }
+            break;
+        case kActAlarmDismiss:
+            DismissAlarmLocked(true);
+            break;
+        case kActAlarmSnooze:
+            SnoozeAlarmLocked();
+            break;
         case kActOpenPomo:
             ShowPomodoroLocked();
             break;
@@ -1879,6 +2388,578 @@ void HomeUI::OnClockTimer(void* arg) {
         return;
     }
     self->UpdateClock();
+}
+
+// ======================= Clock app: alarms =======================
+// Same warm cream palette as the clock face. Up to kMaxAlarms alarms live in
+// NVS (namespace "alarm"). The list and editor are ordinary app pages; the
+// ringing page is a full-screen overlay that keeps the panel awake (through
+// IsClockActive / CanEnterSleepMode) and replays the local chime until it is
+// dismissed or snoozed. Wall-clock checks only run once the clock has been set
+// by the server (year >= 2024), otherwise an unsynced board could ring at a
+// random moment after a reboot.
+
+void HomeUI::LoadAlarms() {
+    Settings settings("alarm", false);
+    alarm_count_ = std::clamp(static_cast<int>(settings.GetInt("n", 0)), 0, kMaxAlarms);
+    for (int i = 0; i < kMaxAlarms; ++i) {
+        char key[8];
+        snprintf(key, sizeof(key), "h%d", i);
+        alarms_[i].hour = static_cast<uint8_t>(std::clamp(static_cast<int>(settings.GetInt(key, 7)), 0, 23));
+        snprintf(key, sizeof(key), "m%d", i);
+        alarms_[i].minute = static_cast<uint8_t>(std::clamp(static_cast<int>(settings.GetInt(key, 0)), 0, 59));
+        snprintf(key, sizeof(key), "e%d", i);
+        alarms_[i].enabled = settings.GetInt(key, 1) ? 1 : 0;
+        snprintf(key, sizeof(key), "r%d", i);
+        alarms_[i].repeat = static_cast<uint8_t>(std::clamp(static_cast<int>(settings.GetInt(key, 1)), 0, 2));
+    }
+}
+
+void HomeUI::SaveAlarms() {
+    Settings settings("alarm", true);
+    settings.SetInt("n", alarm_count_);
+    for (int i = 0; i < kMaxAlarms; ++i) {
+        char key[8];
+        snprintf(key, sizeof(key), "h%d", i);
+        settings.SetInt(key, alarms_[i].hour);
+        snprintf(key, sizeof(key), "m%d", i);
+        settings.SetInt(key, alarms_[i].minute);
+        snprintf(key, sizeof(key), "e%d", i);
+        settings.SetInt(key, alarms_[i].enabled);
+        snprintf(key, sizeof(key), "r%d", i);
+        settings.SetInt(key, alarms_[i].repeat);
+    }
+}
+
+void HomeUI::BuildAlarms() {
+    // ---------------- alarm list page ----------------
+    alarm_list_screen_ = CreateScreen();
+    lv_obj_set_style_text_font(alarm_list_screen_, &rec_ui_14, 0);
+    lv_obj_set_style_bg_color(alarm_list_screen_, lv_color_hex(kClockBg), 0);
+
+    MakeLabel(alarm_list_screen_, "闹钟", &rec_ui_14, kClockInk, 14, 5);
+
+    // Compact warning in the header so it never collides with the first row.
+    alarm_warn_label_ = MakeLabel(alarm_list_screen_, "时间未同步", &rec_ui_14,
+                                  kAlarmWarn, 62, 5);
+
+    // "+" add button, top-right: orange disc with two white bars.
+    lv_obj_t* add_btn = MakeBox(alarm_list_screen_, 198, 2, 30, 30, 15, kClockAccent);
+    MakeBox(add_btn, 8, 14, 14, 2, 1, 0xFFFFFF);
+    MakeBox(add_btn, 14, 8, 2, 14, 1, 0xFFFFFF);
+    RegisterHotspot(add_btn, kActAlarmAdd, Page::kAlarmList, 0, 8, 6);
+
+    for (int i = 0; i < kMaxAlarms; ++i) {
+        const int y = kAlarmListRowY + i * kAlarmListRowPitch;
+        lv_obj_t* row = MakeRimBox(alarm_list_screen_, kAlarmListRowX, y, kAlarmListRowW,
+                                   kAlarmListRowH, 16, kAlarmRowBg, kAlarmRowRim);
+        // "07:30" is 86 px wide in the 32 px digits font (x=12..98); the repeat
+        // label starts at 106 so the two never touch, and both are centred in
+        // the 46 px row on their own line heights (23 px / 17 px).
+        lv_obj_t* time_label =
+            MakeLabel(row, "07:30", &font_launcher_time_32, kClockInk, 12, 11);
+        lv_obj_t* repeat_label = MakeLabel(row, "每天", &rec_ui_14, kAlarmMuted, 106, 14);
+        // Switch: 34x20 pill with a 16x16 white knob (knob x set in refresh).
+        lv_obj_t* sw = MakeBox(row, 168, 13, 34, 20, 10, kAlarmSwitchOff);
+        lv_obj_t* knob = MakeBox(sw, 2, 2, 16, 16, 8, 0xFFFFFF);
+        alarm_row_[i] = row;
+        alarm_row_time_[i] = time_label;
+        alarm_row_repeat_[i] = repeat_label;
+        alarm_row_switch_[i] = sw;
+        alarm_row_knob_[i] = knob;
+        lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(sw, LV_OBJ_FLAG_HIDDEN);
+        RegisterHotspot(row, kActAlarmEdit, Page::kAlarmList, i, 0, 1);
+        RegisterHotspot(sw, kActAlarmToggle, Page::kAlarmList, i, 8, 6);
+    }
+
+    alarm_empty_label_ = MakeLabel(alarm_list_screen_, "点右上角 + 新建闹钟", &rec_ui_14,
+                                   kAlarmMuted, 0, 110);
+    lv_obj_set_width(alarm_empty_label_, 240);
+    lv_obj_set_style_text_align(alarm_empty_label_, LV_TEXT_ALIGN_CENTER, 0);
+    AddSwipeUpLayer(alarm_list_screen_, kHintPink);
+
+    // ---------------- alarm editor page ----------------
+    alarm_edit_screen_ = CreateScreen();
+    lv_obj_set_style_text_font(alarm_edit_screen_, &rec_ui_14, 0);
+    lv_obj_set_style_bg_color(alarm_edit_screen_, lv_color_hex(kClockBg), 0);
+
+    lv_obj_t* back_btn =
+        MakeRimBox(alarm_edit_screen_, 10, 6, 30, 30, 15, kAlarmRowBg, kAlarmRowRim);
+    MakeCenteredLabel(back_btn, MATERIAL_SYMBOLS_ARROW_BACK, &font_material_symbols_20_4,
+                      kClockInk);
+    RegisterHotspot(back_btn, kActAlarmBack, Page::kAlarmEdit, 0, 8, 8);
+    MakeLabel(alarm_edit_screen_, "编辑闹钟", &rec_ui_14, kClockInk, 48, 12);
+
+    // Vertical plan (240 px tall, swipe hint at 230..234):
+    //   header 6..36 | step-up 41..67 | digits 70..120 | step-down 123..149
+    //   repeat pills 152..180 | delete/done 188..220
+    alarm_edit_hour_label_ =
+        MakeLabel(alarm_edit_screen_, "07", &clock_digits_68, kClockAccent, 27, 70);
+    lv_obj_set_width(alarm_edit_hour_label_, 86);
+    lv_obj_set_style_text_align(alarm_edit_hour_label_, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t* colon = MakeLabel(alarm_edit_screen_, ":", &clock_digits_68, 0xC9A896, 77, 70);
+    lv_obj_set_width(colon, 86);
+    lv_obj_set_style_text_align(colon, LV_TEXT_ALIGN_CENTER, 0);
+    alarm_edit_min_label_ =
+        MakeLabel(alarm_edit_screen_, "30", &clock_digits_68, kClockInk, 127, 70);
+    lv_obj_set_width(alarm_edit_min_label_, 86);
+    lv_obj_set_style_text_align(alarm_edit_min_label_, LV_TEXT_ALIGN_CENTER, 0);
+
+    // Stepper bubbles: white face with a warm rim (the old peach fill vanished
+    // against the lower half of the background); the glyph is centred inside.
+    auto add_step = [this](int x, int y, const char* icon, int data) {
+        lv_obj_t* btn = MakeRimBox(alarm_edit_screen_, x, y, 72, 26, 13, kAlarmStepBg,
+                                   kAlarmRowRim);
+        MakeCenteredLabel(btn, icon, &font_material_symbols_20_4, kClockAccent);
+        RegisterHotspot(btn, kActAlarmStep, Page::kAlarmEdit, data, 8, 4);
+    };
+    add_step(34, 41, MATERIAL_SYMBOLS_KEYBOARD_ARROW_UP, 1);     // hour +
+    add_step(34, 123, MATERIAL_SYMBOLS_KEYBOARD_ARROW_DOWN, 0);  // hour -
+    add_step(134, 41, MATERIAL_SYMBOLS_KEYBOARD_ARROW_UP, 3);    // minute +
+    add_step(134, 123, MATERIAL_SYMBOLS_KEYBOARD_ARROW_DOWN, 2); // minute -
+
+    for (int i = 0; i < 3; ++i) {
+        const int px = 12 + i * 74;  // 68 wide, 6 px gaps, 12 px margins
+        lv_obj_t* pill = MakeRimBox(alarm_edit_screen_, px, 152, 68, 28, 14,
+                                    kAlarmRowBg, kAlarmPillOffRim);
+        lv_obj_t* label = MakeCenteredLabel(pill, kAlarmRepeatNames[i], &rec_ui_14,
+                                            kAlarmMuted);
+        alarm_edit_pill_[i] = pill;
+        alarm_edit_pill_label_[i] = label;
+        RegisterHotspot(pill, kActAlarmRepeat, Page::kAlarmEdit, i, 2, 3);
+    }
+
+    // Delete: a real bubble (white face, soft red rim, red text) matching the
+    // Done pill; hidden for new alarms.
+    alarm_edit_delete_ = MakeRimBox(alarm_edit_screen_, 14, 188, 100, 32, 16,
+                                    kAlarmRowBg, kAlarmDeleteRim);
+    MakeCenteredLabel(alarm_edit_delete_, "删除", &rec_ui_14, kAlarmDanger);
+    RegisterHotspot(alarm_edit_delete_, kActAlarmDelete, Page::kAlarmEdit, 0, 4, 4);
+
+    lv_obj_t* done_btn = MakeBox(alarm_edit_screen_, 126, 188, 100, 32, 16, kClockAccent);
+    MakeCenteredLabel(done_btn, "完成", &rec_ui_14, 0xFFFFFF);
+    RegisterHotspot(done_btn, kActAlarmDone, Page::kAlarmEdit, 0, 4, 4);
+
+    // ---------------- ringing page ----------------
+    alarm_ring_screen_ = CreateScreen();
+    lv_obj_set_style_text_font(alarm_ring_screen_, &rec_ui_14, 0);
+    lv_obj_set_style_bg_color(alarm_ring_screen_, lv_color_hex(kRingBg), 0);
+
+    alarm_ring_halo_ = MakeBox(alarm_ring_screen_, 74, 12, 92, 92, 46, kRingHalo);
+    lv_obj_t* disc = MakeBox(alarm_ring_screen_, 89, 27, 62, 62, 31, kClockAccent);
+    MakeCenteredLabel(disc, MATERIAL_SYMBOLS_ALARM, &font_material_symbols_30_4, 0xFFFFFF);
+
+    alarm_ring_time_ = MakeLabel(alarm_ring_screen_, "07:30", &clock_digits_68, kClockInk,
+                                 0, 108);
+    lv_obj_set_width(alarm_ring_time_, 240);
+    lv_obj_set_style_text_align(alarm_ring_time_, LV_TEXT_ALIGN_CENTER, 0);
+
+    lv_obj_t* ring_sub = MakeLabel(alarm_ring_screen_, "闹钟响了", &rec_ui_14, kAlarmMuted,
+                                   0, 160);
+    lv_obj_set_width(ring_sub, 240);
+    lv_obj_set_style_text_align(ring_sub, LV_TEXT_ALIGN_CENTER, 0);
+
+    lv_obj_t* snooze_btn =
+        MakeRimBox(alarm_ring_screen_, 14, 184, 104, 34, 17, kAlarmRowBg, kAlarmRowRim);
+    MakeCenteredLabel(snooze_btn, "稍后再响", &rec_ui_14, kClockPillText);
+    RegisterHotspot(snooze_btn, kActAlarmSnooze, Page::kRing, 0, 6, 4);
+
+    lv_obj_t* dismiss_btn = MakeBox(alarm_ring_screen_, 128, 184, 96, 34, 17, kClockAccent);
+    MakeCenteredLabel(dismiss_btn, "关闭", &rec_ui_14, 0xFFFFFF);
+    RegisterHotspot(dismiss_btn, kActAlarmDismiss, Page::kRing, 0, 6, 4);
+
+    AddSwipeUpLayer(alarm_ring_screen_, kHintPink);
+}
+
+void HomeUI::RefreshAlarmListLocked() {
+    for (int i = 0; i < kMaxAlarms; ++i) {
+        lv_obj_t* row = alarm_row_[i];
+        if (row == nullptr) {
+            continue;
+        }
+        if (i < alarm_count_) {
+            const Alarm& a = alarms_[i];
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%02d:%02d", a.hour, a.minute);
+            lv_label_set_text(alarm_row_time_[i], buf);
+            lv_label_set_text(alarm_row_repeat_[i], kAlarmRepeatNames[a.repeat % 3]);
+            const uint32_t tcolor = a.enabled ? kClockInk : kAlarmDisabled;
+            const uint32_t rcolor = a.enabled ? kAlarmMuted : kAlarmDisabled;
+            lv_obj_set_style_text_color(alarm_row_time_[i], lv_color_hex(tcolor), 0);
+            lv_obj_set_style_text_color(alarm_row_repeat_[i], lv_color_hex(rcolor), 0);
+            lv_obj_set_style_bg_color(alarm_row_switch_[i],
+                                      lv_color_hex(a.enabled ? kClockAccent : kAlarmSwitchOff),
+                                      0);
+            lv_obj_set_x(alarm_row_knob_[i], a.enabled ? 16 : 2);
+            lv_obj_remove_flag(row, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(alarm_row_switch_[i], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(alarm_row_switch_[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (alarm_empty_label_ != nullptr) {
+        if (alarm_count_ == 0) {
+            lv_obj_remove_flag(alarm_empty_label_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(alarm_empty_label_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (alarm_warn_label_ != nullptr) {
+        if (AlarmTimeSynced()) {
+            lv_obj_add_flag(alarm_warn_label_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(alarm_warn_label_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+void HomeUI::UpdateAlarmEditUi() {
+    if (alarm_edit_screen_ == nullptr) {
+        return;
+    }
+    char buf[8];
+    snprintf(buf, sizeof(buf), "%02d", alarm_edit_hour_);
+    lv_label_set_text(alarm_edit_hour_label_, buf);
+    snprintf(buf, sizeof(buf), "%02d", alarm_edit_min_);
+    lv_label_set_text(alarm_edit_min_label_, buf);
+    for (int i = 0; i < 3; ++i) {
+        const bool on = (i == alarm_edit_repeat_);
+        lv_obj_t* pill = alarm_edit_pill_[i];
+        lv_obj_t* label = alarm_edit_pill_label_[i];
+        if (pill == nullptr || label == nullptr) {
+            continue;
+        }
+        lv_obj_set_style_bg_color(pill, lv_color_hex(on ? kClockAccent : kAlarmRowBg), 0);
+        lv_obj_set_style_border_width(pill, on ? 0 : 1, 0);
+        lv_obj_set_style_border_color(pill, lv_color_hex(kAlarmPillOffRim), 0);
+        lv_obj_set_style_text_color(label, lv_color_hex(on ? 0xFFFFFF : kAlarmMuted), 0);
+    }
+    if (alarm_edit_delete_ != nullptr) {
+        if (alarm_edit_is_new_) {
+            lv_obj_add_flag(alarm_edit_delete_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(alarm_edit_delete_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+void HomeUI::ShowAlarmListLocked() {
+    StopAlarmHold();
+    LeaveAlbumIfNeededLocked();
+    RememberLauncherScroll();
+    active_page_ = Page::kAlarmList;
+    if (on_wake_) {
+        on_wake_();
+    }
+    RefreshAlarmListLocked();
+    if (alarm_list_screen_ != nullptr) {
+        lv_screen_load(alarm_list_screen_);
+    }
+}
+
+void HomeUI::ShowAlarmEditLocked(int index, bool is_new) {
+    StopAlarmHold();
+    RememberLauncherScroll();
+    active_page_ = Page::kAlarmEdit;
+    if (on_wake_) {
+        on_wake_();
+    }
+    alarm_edit_index_ = index;
+    alarm_edit_is_new_ = is_new;
+    if (is_new || index < 0 || index >= alarm_count_) {
+        alarm_edit_is_new_ = true;
+        alarm_edit_hour_ = 7;
+        alarm_edit_min_ = 0;
+        alarm_edit_repeat_ = 1;  // daily is the sane default for an alarm
+    } else {
+        alarm_edit_hour_ = alarms_[index].hour;
+        alarm_edit_min_ = alarms_[index].minute;
+        alarm_edit_repeat_ = alarms_[index].repeat % 3;
+    }
+    UpdateAlarmEditUi();
+    if (alarm_edit_screen_ != nullptr) {
+        lv_screen_load(alarm_edit_screen_);
+    }
+}
+
+void HomeUI::ShowAlarmRingLocked() {
+    StopAlarmHold();
+    active_page_ = Page::kRing;
+    char buf[8];
+    snprintf(buf, sizeof(buf), "%02d:%02d", alarm_ring_hour_, alarm_ring_min_);
+    if (alarm_ring_time_ != nullptr) {
+        lv_label_set_text(alarm_ring_time_, buf);
+    }
+    if (alarm_ring_screen_ != nullptr) {
+        lv_screen_load(alarm_ring_screen_);
+    }
+    if (alarm_ring_halo_ != nullptr) {
+        lv_anim_delete(alarm_ring_halo_, OnRingPulseAnim);
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, alarm_ring_halo_);
+        lv_anim_set_exec_cb(&a, OnRingPulseAnim);
+        lv_anim_set_values(&a, 255, 96);
+        lv_anim_set_duration(&a, 650);
+        lv_anim_set_reverse_duration(&a, 650);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_start(&a);
+    }
+}
+
+void HomeUI::StopAlarmPulseLocked() {
+    if (alarm_ring_halo_ != nullptr) {
+        lv_anim_delete(alarm_ring_halo_, OnRingPulseAnim);
+        lv_obj_set_style_bg_opa(alarm_ring_halo_, LV_OPA_COVER, 0);
+    }
+}
+
+void HomeUI::OnRingPulseAnim(void* var, int32_t value) {
+    lv_obj_t* halo = static_cast<lv_obj_t*>(var);
+    if (halo != nullptr) {
+        lv_obj_set_style_bg_opa(halo, static_cast<lv_opa_t>(value), 0);
+    }
+}
+
+void HomeUI::CommitAlarmEditLocked() {
+    if (alarm_edit_is_new_) {
+        if (alarm_count_ < kMaxAlarms) {
+            Alarm& a = alarms_[alarm_count_];
+            a.hour = static_cast<uint8_t>(alarm_edit_hour_);
+            a.minute = static_cast<uint8_t>(alarm_edit_min_);
+            a.enabled = 1;
+            a.repeat = static_cast<uint8_t>(alarm_edit_repeat_);
+            alarm_count_++;
+        }
+    } else if (alarm_edit_index_ >= 0 && alarm_edit_index_ < alarm_count_) {
+        Alarm& a = alarms_[alarm_edit_index_];
+        a.hour = static_cast<uint8_t>(alarm_edit_hour_);
+        a.minute = static_cast<uint8_t>(alarm_edit_min_);
+        a.enabled = 1;  // editing an alarm arms it, like a phone alarm clock
+        a.repeat = static_cast<uint8_t>(alarm_edit_repeat_);
+    }
+    SaveAlarms();
+}
+
+void HomeUI::ToggleAlarmLocked(int index) {
+    if (index < 0 || index >= alarm_count_) {
+        return;
+    }
+    alarms_[index].enabled = alarms_[index].enabled ? 0 : 1;
+    SaveAlarms();
+    RefreshAlarmListLocked();
+}
+
+bool HomeUI::AlarmTimeSynced() const {
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    return (t.tm_year + 1900) >= 2024;
+}
+
+// Next wall-clock instant at or after `from` for this alarm (strictly after),
+// looking up to 8 days ahead so a weekday alarm always finds Monday..Friday.
+bool HomeUI::AlarmNextOccurrence(const Alarm& alarm, time_t from, time_t* out) const {
+    struct tm base;
+    localtime_r(&from, &base);
+    for (int d = 0; d < 8; ++d) {
+        struct tm c = base;
+        c.tm_mday += d;
+        c.tm_hour = alarm.hour;
+        c.tm_min = alarm.minute;
+        c.tm_sec = 0;
+        c.tm_isdst = -1;
+        time_t cand = mktime(&c);
+        if (cand == static_cast<time_t>(-1) || cand <= from) {
+            continue;
+        }
+        if (alarm.repeat == 2 && (c.tm_wday == 0 || c.tm_wday == 6)) {
+            continue;
+        }
+        *out = cand;
+        return true;
+    }
+    return false;
+}
+
+void HomeUI::CheckAlarmsTick() {
+    if (alarm_ringing_ || !AlarmTimeSynced()) {
+        return;
+    }
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+
+    // Pending snooze first.
+    if (alarm_snooze_deadline_ > 0 && static_cast<int64_t>(now) >= alarm_snooze_deadline_) {
+        alarm_snooze_deadline_ = 0;
+        FireAlarm(-1, true);
+        return;
+    }
+
+    const int64_t minute_key = static_cast<int64_t>(t.tm_year + 1900) * 1000000 +
+                               static_cast<int64_t>(t.tm_yday) * 1440 + t.tm_hour * 60 +
+                               t.tm_min;
+    if (minute_key == alarm_last_fire_key_) {
+        return;
+    }
+    for (int i = 0; i < alarm_count_; ++i) {
+        const Alarm& a = alarms_[i];
+        if (!a.enabled || a.hour != t.tm_hour || a.minute != t.tm_min) {
+            continue;
+        }
+        if (a.repeat == 2 && (t.tm_wday == 0 || t.tm_wday == 6)) {
+            continue;  // weekday alarm, no ring on Saturday / Sunday
+        }
+        alarm_last_fire_key_ = minute_key;
+        alarm_snooze_count_ = 0;
+        alarm_snooze_deadline_ = 0;
+        FireAlarm(i, false);
+        return;
+    }
+}
+
+void HomeUI::FireAlarm(int index, bool is_snooze) {
+    if (index >= 0 && index < alarm_count_) {
+        if (alarms_[index].repeat == 0) {
+            // "仅一次" fires a single time, then switches itself off.
+            alarms_[index].enabled = 0;
+            SaveAlarms();
+        }
+        alarm_ring_hour_ = alarms_[index].hour;
+        alarm_ring_min_ = alarms_[index].minute;
+    } else if (!is_snooze) {
+        return;
+    }
+    alarm_ringing_ = true;
+    alarm_ring_start_us_ = esp_timer_get_time();
+    alarm_ring_chime_tick_ = 0;
+    if (active_page_ != Page::kRing) {
+        alarm_return_page_ = active_page_;
+    }
+    if (on_wake_) {
+        on_wake_();
+    }
+    ShowAlarmRingLocked();
+    if (on_alarm_sound_) {
+        on_alarm_sound_();
+    }
+    ESP_LOGI(TAG, "alarm ringing idx=%d snooze=%d time=%02d:%02d", index,
+             is_snooze ? 1 : 0, alarm_ring_hour_, alarm_ring_min_);
+}
+
+void HomeUI::DismissAlarmLocked(bool restore_page) {
+    alarm_ringing_ = false;
+    alarm_snooze_deadline_ = 0;
+    alarm_snooze_count_ = 0;
+    StopAlarmPulseLocked();
+    if (restore_page) {
+        RestorePageAfterAlarmLocked();
+    }
+}
+
+void HomeUI::SnoozeAlarmLocked() {
+    if (!alarm_ringing_) {
+        return;
+    }
+    alarm_ringing_ = false;
+    alarm_snooze_count_++;
+    alarm_snooze_deadline_ =
+        static_cast<int64_t>(time(nullptr)) + kAlarmSnoozeMinutes * 60;
+    StopAlarmPulseLocked();
+    ESP_LOGI(TAG, "alarm snoozed (%d/%d)", alarm_snooze_count_, kAlarmSnoozeMax);
+    RestorePageAfterAlarmLocked();
+}
+
+void HomeUI::RestorePageAfterAlarmLocked() {
+    StopAlarmHold();
+    switch (alarm_return_page_) {
+        case Page::kAi:
+            ShowAiLocked();
+            break;
+        case Page::kClock:
+            ShowClockLocked();
+            break;
+        case Page::kAlarmList:
+            ShowAlarmListLocked();
+            break;
+        case Page::kAlarmEdit:
+            active_page_ = Page::kAlarmEdit;
+            UpdateAlarmEditUi();
+            if (alarm_edit_screen_ != nullptr) {
+                lv_screen_load(alarm_edit_screen_);
+            }
+            break;
+        case Page::kPomodoro:
+            ShowPomodoroLocked();
+            break;
+        case Page::kPomoSettings:
+            ShowPomoSettingsLocked();
+            break;
+        case Page::kWater:
+            ShowWaterLocked();
+            break;
+        case Page::kAlbum:
+            ShowAlbumLocked();
+            break;
+        case Page::kRecorderList:
+            ShowRecorderListLocked();
+            break;
+        case Page::kRecorderRecording:
+            ShowRecorderRecordingLocked();
+            break;
+        case Page::kRecorderDetail:
+            ShowRecorderDetailLocked(rec_detail_id_);
+            break;
+        case Page::kRecorderName:
+            ShowRecorderNameLocked();
+            break;
+        case Page::kLauncher:
+        case Page::kRing:
+        default:
+            ShowLauncherLocked();
+            break;
+    }
+}
+
+void HomeUI::StopAlarmHold() {
+    if (alarm_hold_delay_ != nullptr) {
+        lv_timer_delete(alarm_hold_delay_);
+        alarm_hold_delay_ = nullptr;
+    }
+    if (alarm_hold_repeat_ != nullptr) {
+        lv_timer_delete(alarm_hold_repeat_);
+        alarm_hold_repeat_ = nullptr;
+    }
+    alarm_hold_fired_ = false;
+}
+
+void HomeUI::OnAlarmHoldDelay(lv_timer_t* timer) {
+    (void)timer;
+    HomeUI& self = GetInstance();
+    // One-shot timer: LVGL deletes it after this callback returns.
+    self.alarm_hold_delay_ = nullptr;
+    if (self.active_page_ != Page::kAlarmEdit) {
+        return;
+    }
+    self.alarm_hold_fired_ = true;
+    self.DispatchHotspot(kActAlarmStep, self.alarm_hold_data_);
+    if (self.alarm_hold_repeat_ == nullptr) {
+        self.alarm_hold_repeat_ =
+            lv_timer_create(OnAlarmHoldRepeat, kAlarmHoldRepeatMs, nullptr);
+    }
+}
+
+void HomeUI::OnAlarmHoldRepeat(lv_timer_t* timer) {
+    (void)timer;
+    HomeUI& self = GetInstance();
+    if (self.active_page_ != Page::kAlarmEdit) {
+        return;
+    }
+    self.DispatchHotspot(kActAlarmStep, self.alarm_hold_data_);
 }
 
 // ======================= Pomodoro =======================
@@ -3516,10 +4597,11 @@ void HomeUI::OnAlbumUploadPoll(lv_timer_t* timer) {
 // ======================= Voice recorder app =======================
 // Dark "phone recorder" look on the same 240x240 panel:
 //   list -> recording -> detail -> voice naming
-// The list shows up to 5 recent memos; tapping the red mic starts recording,
-// stopping lands on the detail page where playback, voice naming and delete
-// live. Bottom-edge swipe goes back one level (naming -> detail -> list ->
-// launcher), matching the pomodoro settings page.
+// The list scrolls through all memos (vertical drag inside the viewport; a
+// recycled 6-row pool keeps memory flat for any count); tapping the red mic
+// starts recording, stopping lands on the detail page where playback, voice
+// naming and delete live. Bottom-edge swipe goes back one level (naming ->
+// detail -> list -> launcher), matching the pomodoro settings page.
 
 namespace {
 
@@ -3613,10 +4695,41 @@ void HomeUI::BuildRecorder() {
     lv_obj_set_width(rec_storage_label_, 214);
     lv_label_set_long_mode(rec_storage_label_, LV_LABEL_LONG_DOT);
 
-    for (int i = 0; i < kRecRows; ++i) {
-        lv_obj_t* row = lv_obj_create(rec_list_screen_);
+    // Scrollable list viewport (rows live on a content slab whose height is
+    // n * kRecRowH, so LVGL's own scroll/momentum handles the range).
+    rec_list_view_ = lv_obj_create(rec_list_screen_);
+    lv_obj_set_size(rec_list_view_, 240, kRecListViewH);
+    lv_obj_set_pos(rec_list_view_, 0, kRecListY);
+    lv_obj_set_style_bg_opa(rec_list_view_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(rec_list_view_, 0, 0);
+    lv_obj_set_style_shadow_width(rec_list_view_, 0, 0);
+    lv_obj_set_style_outline_width(rec_list_view_, 0, 0);
+    lv_obj_set_style_radius(rec_list_view_, 0, 0);
+    lv_obj_set_style_pad_all(rec_list_view_, 0, 0);
+    lv_obj_set_scroll_dir(rec_list_view_, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(rec_list_view_, LV_SCROLLBAR_MODE_ON);
+    lv_obj_set_style_width(rec_list_view_, 3, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(rec_list_view_, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(rec_list_view_, lv_color_hex(kRecLine), LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(rec_list_view_, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(rec_list_view_, 2, LV_PART_SCROLLBAR);
+
+    rec_list_content_ = lv_obj_create(rec_list_view_);
+    lv_obj_set_size(rec_list_content_, 240, 1);
+    lv_obj_set_pos(rec_list_content_, 0, 0);
+    lv_obj_set_style_bg_opa(rec_list_content_, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(rec_list_content_, 0, 0);
+    lv_obj_set_style_shadow_width(rec_list_content_, 0, 0);
+    lv_obj_set_style_outline_width(rec_list_content_, 0, 0);
+    lv_obj_set_style_radius(rec_list_content_, 0, 0);
+    lv_obj_set_style_pad_all(rec_list_content_, 0, 0);
+    lv_obj_remove_flag(rec_list_content_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(rec_list_content_, LV_OBJ_FLAG_SCROLLABLE);
+
+    for (int i = 0; i < kRecPoolRows; ++i) {
+        lv_obj_t* row = lv_obj_create(rec_list_content_);
         lv_obj_set_size(row, 220, kRecRowH - 2);
-        lv_obj_set_pos(row, 10, kRecListY + i * kRecRowH);
+        lv_obj_set_pos(row, 10, i * kRecRowH);
         lv_obj_set_style_radius(row, 9, 0);
         lv_obj_set_style_bg_color(row, lv_color_hex(kRecCard), 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
@@ -3642,8 +4755,9 @@ void HomeUI::BuildRecorder() {
         rec_row_[i] = row;
         rec_row_name_[i] = name;
         rec_row_meta_[i] = meta;
-        RegisterHotspot(row, kActRecOpenItem, Page::kRecorderList, i, 0, 2);
+        rec_row_pool_idx_[i] = -1;
     }
+    lv_obj_add_event_cb(rec_list_view_, OnRecListScroll, LV_EVENT_SCROLL, this);
 
     rec_empty_label_ = RecLabel(rec_list_screen_, "还没有录音\n点右下角的按钮开始", kRecMuted);
     lv_obj_set_style_text_align(rec_empty_label_, LV_TEXT_ALIGN_CENTER, 0);
@@ -3851,8 +4965,17 @@ void HomeUI::StopRecorderUiTimer() {
 void HomeUI::OnRecorderUiTimer(lv_timer_t* timer) {
     (void)timer;
     HomeUI& self = GetInstance();
-    VoiceRecorder::GetInstance().Tick();
-    if (self.active_page_ == Page::kRecorderRecording) {
+    VoiceRecorder& vr = VoiceRecorder::GetInstance();
+    vr.Tick();
+    if (self.active_page_ == Page::kRecorderList) {
+        // Auto-retry a TF-card mount that failed due to the boot-time memory
+        // peak (see VoiceRecorder::SdRetrying()).
+        if (vr.SdRetrying() && vr.RetrySdMount()) {
+            self.RefreshRecorderListLocked();
+            return;
+        }
+        self.UpdateRecorderStorageLocked();
+    } else if (self.active_page_ == Page::kRecorderRecording) {
         self.UpdateRecorderRecordingUi();
     } else if (self.active_page_ == Page::kRecorderDetail) {
         self.UpdateRecorderDetailUi();
@@ -3875,6 +4998,10 @@ void HomeUI::ShowRecorderLocked() {
     }
     VoiceRecorder::GetInstance().BeginSession();
     RefreshRecorderListLocked();
+    if (rec_list_view_ != nullptr) {
+        lv_obj_scroll_to_y(rec_list_view_, 0, LV_ANIM_OFF);
+        UpdateRecorderListRowsLocked();
+    }
     if (rec_list_screen_ != nullptr) {
         lv_screen_load(rec_list_screen_);
     }
@@ -4014,43 +5141,131 @@ void HomeUI::UpdateRecorderStorageLocked() {
             snprintf(buf, sizeof(buf), "TF卡 剩余 %lluKB",
                      static_cast<unsigned long long>(free_bytes / 1024ULL));
         }
+    } else if (vr.SdRetrying()) {
+        snprintf(buf, sizeof(buf), "TF卡连接中，请稍候…");
+    } else if (vr.SdMountFailedLowMem()) {
+        snprintf(buf, sizeof(buf), "TF卡识别失败 · 临时内存");
     } else {
         snprintf(buf, sizeof(buf), "未插卡 · 临时内存（重启清空）");
     }
-    lv_label_set_text(rec_storage_label_, buf);
+    if (std::string(lv_label_get_text(rec_storage_label_)) != buf) {
+        lv_label_set_text(rec_storage_label_, buf);
+    }
+    // Keep the empty-list hint honest about the storage state, so a pending
+    // card mount never looks like an ordinary empty list (and warns before a
+    // recording could end up in the volatile PSRAM pool).
+    if (rec_empty_label_ != nullptr) {
+        if (!rec_list_items_.empty()) {
+            rec_empty_hint_kind_ = -1;
+        } else {
+            int kind = 0;
+            const char* hint = "还没有录音\n点右下角的按钮开始";
+            if (vr.SdRetrying()) {
+                kind = 1;
+                hint = "正在连接 TF 卡…";
+            } else if (vr.SdMountFailedLowMem()) {
+                kind = 2;
+                hint = "TF卡识别失败\n当前为临时内存，重启会清空";
+            }
+            if (kind != rec_empty_hint_kind_) {
+                rec_empty_hint_kind_ = kind;
+                lv_label_set_text(rec_empty_label_, hint);
+            }
+        }
+    }
+}
+
+void HomeUI::OnRecListScroll(lv_event_t* e) {
+    HomeUI& self = GetInstance();
+    self.UpdateRecorderListRowsLocked();
+}
+
+// Maps a screen point to the recording index under it (scroll-aware), or -1.
+// Only the visible viewport counts, so the record button band below is never
+// mistaken for a row.
+int HomeUI::RecorderRowAt(int x, int y) const {
+    if (rec_list_view_ == nullptr || rec_list_items_.empty()) {
+        return -1;
+    }
+    if (x < 4 || x > 236) {
+        return -1;
+    }
+    if (y < kRecListY || y >= kRecListY + kRecListViewH) {
+        return -1;
+    }
+    const int scroll = lv_obj_get_scroll_y(rec_list_view_);
+    const int content_y = (y - kRecListY) + scroll;
+    if (content_y < 0) {
+        return -1;
+    }
+    const int idx = content_y / kRecRowH;
+    if (idx < 0 || idx >= static_cast<int>(rec_list_items_.size())) {
+        return -1;
+    }
+    return idx;
+}
+
+// Repositions the pooled rows over the visible slice of the list. Called on
+// every scroll event and whenever the snapshot changes.
+void HomeUI::UpdateRecorderListRowsLocked() {
+    if (rec_list_view_ == nullptr || rec_list_content_ == nullptr) {
+        return;
+    }
+    const int n = static_cast<int>(rec_list_items_.size());
+    const int scroll = lv_obj_get_scroll_y(rec_list_view_);
+    const int first = scroll > 0 ? scroll / kRecRowH : 0;
+    for (int k = 0; k < kRecPoolRows; ++k) {
+        lv_obj_t* row = rec_row_[k];
+        if (row == nullptr) {
+            continue;
+        }
+        const int idx = first + k;
+        if (idx < n) {
+            const RecordingItem& it = rec_list_items_[idx];
+            lv_obj_set_pos(row, 10, idx * kRecRowH);
+            if (rec_row_name_[k] != nullptr) {
+                lv_label_set_text(rec_row_name_[k], it.name.c_str());
+            }
+            if (rec_row_meta_[k] != nullptr) {
+                std::string meta = RecDateText(it.created_ts) + " · " + RecClockText(it.duration_ms);
+                lv_label_set_text(rec_row_meta_[k], meta.c_str());
+            }
+            lv_obj_set_style_bg_color(
+                row, lv_color_hex(idx == rec_row_pressed_ ? kRecCardHi : kRecCard), 0);
+            RecSetHidden(row, false);
+            rec_row_pool_idx_[k] = idx;
+        } else {
+            RecSetHidden(row, true);
+            rec_row_pool_idx_[k] = -1;
+        }
+    }
 }
 
 void HomeUI::RefreshRecorderListLocked() {
     VoiceRecorder& vr = VoiceRecorder::GetInstance();
+    int keep_scroll = 0;
+    if (rec_list_view_ != nullptr) {
+        keep_scroll = lv_obj_get_scroll_y(rec_list_view_);
+    }
     rec_list_items_ = vr.Snapshot();
     UpdateRecorderStorageLocked();
     const int n = static_cast<int>(rec_list_items_.size());
-    for (int i = 0; i < kRecRows; ++i) {
-        lv_obj_t* row = rec_row_[i];
-        if (row == nullptr) {
-            continue;
-        }
-        if (i < n) {
-            const RecordingItem& it = rec_list_items_[i];
-            if (rec_row_name_[i] != nullptr) {
-                lv_label_set_text(rec_row_name_[i], it.name.c_str());
-            }
-            if (rec_row_meta_[i] != nullptr) {
-                std::string meta = RecDateText(it.created_ts) + " · " + RecClockText(it.duration_ms);
-                lv_label_set_text(rec_row_meta_[i], meta.c_str());
-            }
-            RecSetHidden(row, false);
-        } else {
-            RecSetHidden(row, true);
-        }
+    if (rec_list_content_ != nullptr && rec_list_view_ != nullptr) {
+        const int content_h = n > 0 ? n * kRecRowH : 1;
+        lv_obj_set_height(rec_list_content_, content_h);
+        lv_obj_update_layout(rec_list_view_);
+        const int max_scroll = content_h > kRecListViewH ? content_h - kRecListViewH : 0;
+        const int target = std::clamp(keep_scroll, 0, max_scroll);
+        lv_obj_scroll_to_y(rec_list_view_, target, LV_ANIM_OFF);
+        UpdateRecorderListRowsLocked();
     }
     RecSetHidden(rec_empty_label_, n != 0);
     if (rec_count_label_ != nullptr) {
         char buf[64];
         if (n == 0) {
             buf[0] = '\0';
-        } else if (n > kRecRows) {
-            snprintf(buf, sizeof(buf), "共 %d 条\n仅显示最近 %d 条", n, kRecRows);
+        } else if (n > 5) {
+            snprintf(buf, sizeof(buf), "共 %d 条\n上下滑动查看全部", n);
         } else {
             snprintf(buf, sizeof(buf), "共 %d 条", n);
         }

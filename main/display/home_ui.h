@@ -31,11 +31,15 @@ struct LauncherTileParts {
 // App launcher with these screens:
 //   launcher_screen_   (level 1: app cards)
 //   ai_screen_         (level 2: the existing xiaozhi chat UI)
-//   clock_screen_      (level 2: clock app)
+//   clock_screen_      (level 2: clock app, flip-card face)
+//   alarm_list_        (level 3: alarm list inside the clock app)
+//   alarm_edit_        (level 4: alarm time editor)
+//   alarm_ring_        (alarm ringing overlay page)
 //   pomo_screen_       (level 2: pomodoro timer)
 //   pomo_settings_     (level 3: editable durations)
 // Level-2 screens return to the launcher on a bottom-edge upward swipe; the
 // level-3 settings page steps back to the pomodoro page instead of skipping it.
+// The alarm pages step back one level at a time (edit -> list -> clock).
 class HomeUI {
 public:
     static HomeUI& GetInstance();
@@ -69,9 +73,19 @@ public:
     // screen. Keeps the device awake and the wake word paused.
     bool IsRecorderActive() const;
 
-    // Called when a phase finishes, so the app layer can play the local chime
-    // without HomeUI depending on Application.
+    // True while the clock app is on screen (face, alarm list, alarm editor or
+    // the ringing page). The clock doubles as a desk ornament: Application
+    // uses this to keep the panel lit and block the power-save dim / power-off.
+    bool IsClockActive() const;
+
+    // Called when a pomodoro phase finishes, so the app layer can play the
+    // local chime without HomeUI depending on Application.
     void SetChimeCallback(std::function<void()> cb);
+
+    // Called when an alarm rings (and every replay tick while it rings). Kept
+    // separate from SetChimeCallback so the alarm's own tone never changes the
+    // pomodoro chime or any other prompt sound.
+    void SetAlarmSoundCallback(std::function<void()> cb);
 
     // Called when a countdown starts/resumes, to wake the device if the screen
     // was already dimmed before the session began.
@@ -91,7 +105,8 @@ private:
     // Which interactive screen is currently visible. The global input router
     // uses this so clicks only hit widgets on the active page, and swipe-to-
     // return works on every level-2 page (including the busy AI chat screen).
-    enum class Page { kLauncher, kAi, kClock, kPomodoro, kPomoSettings, kWater, kAlbum,
+    enum class Page { kLauncher, kAi, kClock, kAlarmList, kAlarmEdit, kRing,
+                      kPomodoro, kPomoSettings, kWater, kAlbum,
                       kRecorderList, kRecorderRecording, kRecorderDetail, kRecorderName };
 
     // A clickable region resolved by absolute coordinates, independent of
@@ -104,7 +119,7 @@ private:
         int expand_x;        // invisible hit-area padding (bigger touch target)
         int expand_y;        // without changing the visual size of the button
     };
-    static constexpr int kMaxHotspots = 40;
+    static constexpr int kMaxHotspots = 64;
 
     struct Durations {
         int focus_min = 25;
@@ -115,6 +130,7 @@ private:
 
     void Build();
     void BuildClock();
+    void BuildAlarms();
     void ShowLauncherLocked();
     void RememberLauncherScroll();
     void SetLauncherScroll(int offset);
@@ -140,7 +156,64 @@ private:
     void ShowPomodoroLocked();
     void ShowPomoSettingsLocked();
     void UpdateClock();
-    void UpdateClockDots(int sec);
+    void UpdateClockSeconds(int sec);
+    void UpdateClockAlarmPill();
+
+    // ---- clock face: split-flap cards ----
+    // One card (hour or minute) is two static half windows plus two flaps that
+    // fold around the hinge line: the old top folds down (shrink to 0), then
+    // the new bottom unfolds (grow from 0). See the implementation comments.
+    struct FlipCard {
+        lv_obj_t* face = nullptr;            // rounded, clips its children
+        lv_obj_t* top_label = nullptr;       // static top half
+        lv_obj_t* bottom_label = nullptr;    // static bottom half
+        lv_obj_t* flap_top = nullptr;        // old top folding down
+        lv_obj_t* flap_top_label = nullptr;
+        lv_obj_t* shade_top = nullptr;
+        lv_obj_t* flap_bottom = nullptr;     // new bottom unfolding
+        lv_obj_t* flap_bottom_label = nullptr;
+        lv_obj_t* shade_bottom = nullptr;
+        bool animating = false;
+        char cur[4] = "00";                  // value shown / being flipped to
+    };
+    static constexpr int kClockCardCount = 2;
+    void SetFlipCardText(int index, const char* text, bool animate);
+    void FinishFlipCard(FlipCard& card);
+    void ApplyFlipCardFrame(FlipCard& card, int32_t value);
+    static void OnClockFlipAnim(void* var, int32_t value);
+
+    // ---- alarms (inside the clock app) ----
+    struct Alarm {
+        uint8_t hour = 7;
+        uint8_t minute = 0;
+        uint8_t enabled = 1;
+        uint8_t repeat = 1;   // 0 = once, 1 = daily, 2 = weekdays
+    };
+    static constexpr int kMaxAlarms = 4;
+    static constexpr int kAlarmSnoozeMinutes = 5;
+    static constexpr int kAlarmSnoozeMax = 3;
+    static constexpr int kAlarmRingTimeoutS = 180;
+    void LoadAlarms();
+    void SaveAlarms();
+    void RefreshAlarmListLocked();
+    void UpdateAlarmEditUi();
+    void ShowAlarmListLocked();
+    void ShowAlarmEditLocked(int index, bool is_new);
+    void ShowAlarmRingLocked();
+    void CommitAlarmEditLocked();
+    void ToggleAlarmLocked(int index);
+    void CheckAlarmsTick();
+    void FireAlarm(int index, bool is_snooze);
+    void DismissAlarmLocked(bool restore_page);
+    void SnoozeAlarmLocked();
+    void StopAlarmPulseLocked();
+    void RestorePageAfterAlarmLocked();
+    bool AlarmTimeSynced() const;
+    bool AlarmNextOccurrence(const Alarm& alarm, time_t from, time_t* out) const;
+    void StopAlarmHold();
+    static void OnAlarmHoldDelay(lv_timer_t* timer);
+    static void OnAlarmHoldRepeat(lv_timer_t* timer);
+    static void OnRingPulseAnim(void* var, int32_t value);
 
     // pomodoro
     void BuildPomodoro();
@@ -248,6 +321,11 @@ private:
     void StartRecorderUiTimer();
     void StopRecorderUiTimer();
     void RefreshRecorderListLocked();
+    // Recycled-row scrolling list: pool rows are repositioned to the visible
+    // slice as the view scrolls, so any number of recordings costs 6 widgets.
+    void UpdateRecorderListRowsLocked();
+    int RecorderRowAt(int x, int y) const;
+    static void OnRecListScroll(lv_event_t* e);
     void UpdateRecorderStorageLocked();
     void RefreshRecorderDetailLocked();
     void UpdateRecorderDetailUi();
@@ -267,14 +345,54 @@ private:
     lv_obj_t* ai_screen_ = nullptr;
     lv_obj_t* launcher_screen_ = nullptr;
     lv_obj_t* clock_screen_ = nullptr;
-    lv_obj_t* clock_time_ = nullptr;
     lv_obj_t* clock_date_ = nullptr;
-    // One dot per second around the dial; only the two that change per tick are
-    // restyled, so the ring never costs a full repaint except once a minute.
-    static constexpr int kClockDotCount = 60;
-    lv_obj_t* clock_dots_[kClockDotCount] = {};
-    int clock_last_sec_ = -1;
+    FlipCard clock_cards_[kClockCardCount];
+    lv_obj_t* clock_sec_fill_ = nullptr;     // second progress fill inside the track
+    lv_obj_t* clock_alarm_pill_ = nullptr;   // alarm entry pill (also the hotspot)
+    lv_obj_t* clock_alarm_label_ = nullptr;
+    int clock_last_min_key_ = -1;            // HH*60+MM last painted on the face
+    int clock_last_day_ = -1;
     esp_timer_handle_t clock_timer_ = nullptr;
+
+    // alarm state
+    Alarm alarms_[kMaxAlarms];
+    int alarm_count_ = 0;
+    lv_obj_t* alarm_list_screen_ = nullptr;
+    lv_obj_t* alarm_edit_screen_ = nullptr;
+    lv_obj_t* alarm_ring_screen_ = nullptr;
+    lv_obj_t* alarm_warn_label_ = nullptr;
+    lv_obj_t* alarm_empty_label_ = nullptr;
+    lv_obj_t* alarm_row_[kMaxAlarms] = {};
+    lv_obj_t* alarm_row_time_[kMaxAlarms] = {};
+    lv_obj_t* alarm_row_repeat_[kMaxAlarms] = {};
+    lv_obj_t* alarm_row_switch_[kMaxAlarms] = {};
+    lv_obj_t* alarm_row_knob_[kMaxAlarms] = {};
+    lv_obj_t* alarm_edit_hour_label_ = nullptr;
+    lv_obj_t* alarm_edit_min_label_ = nullptr;
+    lv_obj_t* alarm_edit_pill_[3] = {};
+    lv_obj_t* alarm_edit_pill_label_[3] = {};
+    lv_obj_t* alarm_edit_delete_ = nullptr;
+    lv_obj_t* alarm_ring_halo_ = nullptr;
+    lv_obj_t* alarm_ring_time_ = nullptr;
+    int alarm_edit_index_ = -1;
+    bool alarm_edit_is_new_ = false;
+    int alarm_edit_hour_ = 7;
+    int alarm_edit_min_ = 0;
+    int alarm_edit_repeat_ = 1;
+    bool alarm_ringing_ = false;
+    int alarm_ring_hour_ = 7;
+    int alarm_ring_min_ = 30;
+    int64_t alarm_ring_start_us_ = 0;
+    int alarm_ring_chime_tick_ = -1;
+    int alarm_snooze_count_ = 0;
+    int64_t alarm_snooze_deadline_ = 0;      // epoch seconds; 0 = none
+    int64_t alarm_last_fire_key_ = -1;       // minute key of the last ring
+    Page alarm_return_page_ = Page::kLauncher;
+    // hold-to-repeat for the hour/minute steppers on the edit page
+    lv_timer_t* alarm_hold_delay_ = nullptr;
+    lv_timer_t* alarm_hold_repeat_ = nullptr;
+    int alarm_hold_data_ = 0;
+    bool alarm_hold_fired_ = false;
     std::function<void()> on_return_home_;
     bool initialized_ = false;
 
@@ -294,6 +412,7 @@ private:
     int pomo_completed_focus_ = 0;   // completed focus rounds in this cycle
     esp_timer_handle_t pomo_timer_ = nullptr;
     std::function<void()> on_chime_;
+    std::function<void()> on_alarm_sound_;
     std::function<void()> on_wake_;
     std::function<void()> on_recorder_enter_;
     std::function<void()> on_recorder_exit_;
@@ -305,11 +424,17 @@ private:
     lv_obj_t* rec_name_screen_ = nullptr;
     lv_obj_t* rec_storage_label_ = nullptr;
     lv_obj_t* rec_empty_label_ = nullptr;
+    int rec_empty_hint_kind_ = -1;  // cached empty-list hint variant
     lv_obj_t* rec_count_label_ = nullptr;
-    static constexpr int kRecRows = 5;
-    lv_obj_t* rec_row_[kRecRows] = {};
-    lv_obj_t* rec_row_name_[kRecRows] = {};
-    lv_obj_t* rec_row_meta_[kRecRows] = {};
+    static constexpr int kRecPoolRows = 6;  // visible rows + one partially clipped
+    lv_obj_t* rec_list_view_ = nullptr;     // scrollable viewport
+    lv_obj_t* rec_list_content_ = nullptr;  // sized to n * kRecRowH for the scroll range
+    lv_obj_t* rec_row_[kRecPoolRows] = {};
+    lv_obj_t* rec_row_name_[kRecPoolRows] = {};
+    lv_obj_t* rec_row_meta_[kRecPoolRows] = {};
+    int rec_row_pool_idx_[kRecPoolRows] = {};
+    int rec_row_pressed_ = -1;      // item index highlighted under the finger
+    int rec_list_scroll_base_ = 0;  // scroll offset when the touch started
     std::vector<RecordingItem> rec_list_items_;
     lv_obj_t* rec_btn_record_ = nullptr;
     lv_obj_t* rec_btn_record_icon_ = nullptr;

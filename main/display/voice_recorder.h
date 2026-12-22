@@ -15,7 +15,10 @@
 #include <freertos/task.h>
 
 #include <esp_audio_types.h>
+#include <esp_err.h>
 #include <esp_opus_enc.h>
+
+#include "sd_storage.h"
 
 struct RecordingItem {
     std::string id;        // file name without extension ("rec_20261218_231502")
@@ -24,9 +27,10 @@ struct RecordingItem {
     uint32_t created_ts = 0;
     uint32_t frames = 0;
     uint32_t bytes = 0;
+    uint32_t sample_rate = 16000;  // from file header (16k legacy, 24k current)
 };
 
-// Local voice recorder: Opus 16 kbps mono @ 16 kHz, stored either on the
+// Local voice recorder: Opus 64 kbps mono @ 24 kHz, stored either on the
 // onboard TF card (/sdcard/rec) or, while no card is present, in a PSRAM demo
 // pool that is cleared on reboot. Also owns playback feeding and the
 // "voice naming" session state (ASR itself lives in Application).
@@ -43,6 +47,15 @@ public:
     bool UsingSd() const { return using_sd_; }
     void GetStorageBytes(uint64_t* total, uint64_t* free_bytes) const;
     const char* StorageLabel() const { return using_sd_ ? "TF卡" : "临时内存"; }
+    // TF-card mount retry state. Right after boot, Wi-Fi and the wake word
+    // model can exhaust internal DMA memory, making the first mount fail with
+    // ESP_ERR_NO_MEM; the recorder UI timer calls RetrySdMount() until it works.
+    bool SdRetrying() const { return sd_.Retrying(); }
+    // True after ESP_ERR_NO_MEM retries were exhausted (staying on PSRAM).
+    bool SdMountFailedLowMem() const { return sd_.FailedLowMem(); }
+    // Attempts to mount again (throttled unless force=true). Returns true when
+    // the card just became available; the storage scan is already refreshed.
+    bool RetrySdMount(bool force = false);
     bool Rename(const std::string& id, const std::string& name);
     bool Delete(const std::string& id);
 
@@ -124,6 +137,7 @@ private:
         uint32_t start_frame;
         uint32_t gen;
         uint32_t playback_id;
+        uint32_t sample_rate = 24000;
         std::atomic<bool> ready{false};
     };
 
@@ -156,11 +170,9 @@ private:
     mutable std::mutex mutex_;          // items_, naming state, storage info
     mutable std::mutex store_mutex_;    // guards SD filesystem / mem_files_ mutations
 
-    // storage state
+    // storage state: the card itself (mount/retry/space) is shared via SdStorage
+    SdStorage& sd_ = SdStorage::GetInstance();
     bool using_sd_ = false;
-    bool sd_mount_attempted_ = false;
-    uint64_t sd_total_bytes_ = 0;
-    uint64_t sd_free_bytes_ = 0;
     std::vector<RecordingItem> items_;
     std::vector<MemBlob> mem_files_;
     size_t mem_used_ = 0;
@@ -183,7 +195,7 @@ private:
     MemBlob rec_blob_;
     // PCM ring between the audio input task (producer, no heavy work) and the
     // recorder writer task (Opus encoder + file/blob writer).
-    static constexpr int kPcmSlotSamples = 960;  // 60 ms @ 16 kHz
+    static constexpr int kPcmSlotSamples = 1440;  // 60 ms @ 24 kHz
     static constexpr int kPcmRingSlots = 4;
     int16_t* pcm_ring_ = nullptr;
     std::atomic<uint32_t> pcm_w_{0};
@@ -203,6 +215,34 @@ private:
     uint8_t levels_[kLevelSlots] = {};
     std::atomic<int> levels_w_{0};
     std::atomic<uint32_t> rec_overflow_frames_{0};
+    // input signal diagnostics for the current recording
+    int32_t rec_peak_ = 0;
+    uint32_t rec_clip_samples_ = 0;
+    uint64_t rec_sum_sq_ = 0;
+    uint64_t rec_total_samples_ = 0;
+    // capture conditioning (rec writer task only): DC/rumble HPF + AGC + soft
+    // limiter before Opus, so quiet speech uses the full 16-bit range.
+    float cap_hp1_x_ = 0, cap_hp1_y_ = 0;
+    float cap_hp2_x_ = 0, cap_hp2_y_ = 0;
+    // capture-side mic HF compensation shelf (applied after HPF, before AGC)
+    float cap_sh_b0_ = 1, cap_sh_b1_ = 0, cap_sh_b2_ = 0, cap_sh_a1_ = 0, cap_sh_a2_ = 0;
+    float cap_sh_z1_ = 0, cap_sh_z2_ = 0;
+    float cap_hf_x_ = 0, cap_hf_y_ = 0;
+    uint64_t rec_hf_sq_ = 0;
+    uint32_t rec_frame_hist_[128] = {};
+    float agc_env_ = 0;
+    float agc_gain_ = 1.0f;
+    float agc_gain_db_min_ = 0;
+    float agc_gain_db_max_ = 0;
+    double agc_gain_db_sum_ = 0;
+    uint32_t agc_gain_frames_ = 0;
+    float noise_rms_ = 50.0f;   // adaptive background floor (frame RMS)
+    int speech_hold_frames_ = 0;
+    uint32_t rec_speech_frames_ = 0;
+    int32_t rec_out_peak_ = 0;
+    uint32_t rec_out_clip_samples_ = 0;
+    static constexpr int kPcmFrameSamples = 1440;
+    int16_t* pcm_proc_ = nullptr;  // scratch frame for AGC output
 
     // playback state
     std::atomic<bool> playing_{false};

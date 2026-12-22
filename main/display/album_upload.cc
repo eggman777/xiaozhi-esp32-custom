@@ -470,36 +470,44 @@ esp_err_t HandleList(httpd_req_t* req) {
     const int n = album.Count();
     const bool demo = album.UsingDemo();
 
-    std::string out;
-    out.reserve(256 + static_cast<size_t>(n) * 96);
-    char tmp[160];
-    snprintf(tmp, sizeof(tmp),
+    httpd_resp_set_type(req, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char head[160];
+    snprintf(head, sizeof(head),
              "{\"using_demo\":%s,\"count\":%d,\"max\":%d,\"revision\":%u,\"photos\":[",
              demo ? "true" : "false", n, PhotoAlbum::kMaxPhotos,
              static_cast<unsigned>(album.Revision()));
-    out += tmp;
-    for (int i = 0; i < n; ++i) {
+    esp_err_t err = httpd_resp_send_chunk(req, head, HTTPD_RESP_USE_STRLEN);
+    // Stream one entry per chunk: with up to kMaxPhotos entries the whole JSON
+    // no longer fits in the free internal heap, a single entry always does.
+    for (int i = 0; i < n && err == ESP_OK; ++i) {
         char name[64] = {};
         size_t size = 0;
         uint32_t crc = 0;
         album.EntryName(i, name, sizeof(name));
         album.EntrySize(i, &size);
         album.EntryCrc(i, &crc);
+        std::string item;
+        item.reserve(128);
         if (i > 0) {
-            out += ',';
+            item += ',';
         }
-        out += "{\"index\":";
-        out += std::to_string(i);
-        out += ",\"name\":\"";
-        AppendJsonEscaped(out, name);
-        out += "\",\"size\":";
-        out += std::to_string(static_cast<unsigned long>(size));
-        out += ",\"crc\":";
-        out += std::to_string(static_cast<unsigned long>(crc));
-        out += "}";
+        item += "{\"index\":";
+        item += std::to_string(i);
+        item += ",\"name\":\"";
+        AppendJsonEscaped(item, name);
+        item += "\",\"size\":";
+        item += std::to_string(static_cast<unsigned long>(size));
+        item += ",\"crc\":";
+        item += std::to_string(static_cast<unsigned long>(crc));
+        item += "}";
+        err = httpd_resp_send_chunk(req, item.c_str(), item.size());
     }
-    out += "]}";
-    return SendJson(req, out.c_str());
+    if (err == ESP_OK) {
+        err = httpd_resp_send_chunk(req, "]}", 2);
+    }
+    httpd_resp_send_chunk(req, nullptr, 0);
+    return ESP_OK;
 }
 
 esp_err_t HandlePhoto(httpd_req_t* req) {

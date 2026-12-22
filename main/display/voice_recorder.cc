@@ -10,12 +10,9 @@
 #include <dirent.h>
 #include <sys/stat.h>
 
-#include <driver/sdmmc_host.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_timer.h>
-#include <esp_vfs_fat.h>
-#include <sdmmc_cmd.h>
 
 #define TAG "VoiceRecorder"
 
@@ -23,13 +20,16 @@ namespace {
 
 constexpr char kMagic[4] = {'X', 'Z', 'R', 'C'};
 constexpr uint16_t kVersion = 1;
-constexpr uint32_t kSampleRate = 16000;
+constexpr uint32_t kSampleRate = 24000;  // native rate of the onboard codec (no resampling)
+constexpr uint32_t kLegacySampleRate = 16000;
 constexpr uint16_t kFrameMs = 60;
-constexpr int kFrameSamples = kSampleRate / 1000 * kFrameMs;  // 960
+constexpr int kFrameSamples = kSampleRate / 1000 * kFrameMs;  // 1440
 constexpr uint32_t kMaxSdMs = 60u * 60u * 1000u;              // 60 min per clip
 constexpr uint32_t kMaxMemMs = 30u * 60u * 1000u;
-// 16 kbps Opus = 2000 B/s plus a 2-byte length prefix per 60 ms frame.
-constexpr uint32_t kBytesPerSecondEstimate = 2400;
+// 96 kbps Opus = 12000 B/s plus a 2-byte length prefix per 60 ms frame.
+constexpr uint32_t kBytesPerSecondEstimate = 12800;
+// Opus single-frame maximum (1275 bytes, derived from Opus spec at 60 ms).
+constexpr uint16_t kMaxFrameBytes = 1275;
 constexpr const char* kSdDir = "/sdcard";
 constexpr const char* kRecDir = "/sdcard/rec";
 
@@ -148,7 +148,8 @@ void VoiceRecorder::FillHeader(RecHeader* hdr, uint32_t created_ts, const std::s
 
 bool VoiceRecorder::ValidHeader(const RecHeader& hdr) {
     return memcmp(hdr.magic, kMagic, 4) == 0 && hdr.version == kVersion &&
-           hdr.header_size == sizeof(RecHeader) && hdr.sample_rate == kSampleRate &&
+           hdr.header_size == sizeof(RecHeader) &&
+           (hdr.sample_rate == kSampleRate || hdr.sample_rate == kLegacySampleRate) &&
            hdr.frame_ms == kFrameMs && hdr.name_len < sizeof(hdr.name);
 }
 
@@ -167,52 +168,17 @@ bool VoiceRecorder::MountSd() {
     if (using_sd_) {
         return true;
     }
-    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
-    host.slot = SDMMC_HOST_SLOT_1;
-    host.max_freq_khz = SDMMC_FREQ_DEFAULT;
-
-    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
-    // Board TF slot wiring (Waveshare ESP32-S3-Touch-LCD-1.54):
-    // D2=13 D3=14 CMD=15 CLK=16 D0=17 D1=18, 4-bit SDMMC.
-    slot.clk = GPIO_NUM_16;
-    slot.cmd = GPIO_NUM_15;
-    slot.d0 = GPIO_NUM_17;
-    slot.d1 = GPIO_NUM_18;
-    slot.d2 = GPIO_NUM_13;
-    slot.d3 = GPIO_NUM_14;
-    slot.width = 4;
-    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
-
-    esp_vfs_fat_sdmmc_mount_config_t cfg = {};
-    cfg.format_if_mount_failed = false;
-    cfg.max_files = 5;
-    cfg.allocation_unit_size = 16 * 1024;
-
-    sdmmc_card_t* card = nullptr;
-    esp_err_t ret = esp_vfs_fat_sdmmc_mount(kSdDir, &host, &slot, &cfg, &card);
-    sd_mount_attempted_ = true;
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "TF card mount failed: %s (using PSRAM demo store)", esp_err_to_name(ret));
+    if (!sd_.EnsureMounted()) {
         return false;
     }
-    mkdir(kRecDir, 0775);
+    sd_.EnsureDir(kRecDir);
     using_sd_ = true;
-    RefreshSdSpace();
-    ESP_LOGI(TAG, "TF card mounted: total=%lluKB free=%lluKB",
-             static_cast<unsigned long long>(sd_total_bytes_ / 1024),
-             static_cast<unsigned long long>(sd_free_bytes_ / 1024));
     return true;
 }
 
 void VoiceRecorder::RefreshSdSpace() {
-    if (!using_sd_) {
-        return;
-    }
-    uint64_t total = 0;
-    uint64_t free_bytes = 0;
-    if (esp_vfs_fat_info(kSdDir, &total, &free_bytes) == ESP_OK) {
-        sd_total_bytes_ = total;
-        sd_free_bytes_ = free_bytes;
+    if (using_sd_) {
+        sd_.RefreshSpace();
     }
 }
 
@@ -249,6 +215,7 @@ void VoiceRecorder::ScanStorage() {
                 item.created_ts = hdr.created_ts;
                 item.frames = hdr.frame_count;
                 item.bytes = size > 0 ? static_cast<uint32_t>(size) : 0;
+                item.sample_rate = hdr.sample_rate;
                 found.push_back(std::move(item));
             }
             closedir(dir);
@@ -270,6 +237,7 @@ void VoiceRecorder::ScanStorage() {
             item.created_ts = hdr.created_ts;
             item.frames = hdr.frame_count;
             item.bytes = static_cast<uint32_t>(b.size);
+            item.sample_rate = hdr.sample_rate;
             found.push_back(std::move(item));
         }
     }
@@ -286,15 +254,28 @@ void VoiceRecorder::ScanStorage() {
 }
 
 void VoiceRecorder::BeginSession() {
-    {
-        std::lock_guard<std::mutex> lock(store_mutex_);
-        if (!using_sd_ && MountSd()) {
-            // Mounted just now.
-        } else if (using_sd_) {
-            RefreshSdSpace();
-        }
+    std::lock_guard<std::mutex> lock(store_mutex_);
+    if (using_sd_) {
+        RefreshSdSpace();
         ScanStorage();
+        return;
     }
+    // MountSd() arms the shared retry loop on a transient ESP_ERR_NO_MEM.
+    MountSd();
+    ScanStorage();
+}
+
+bool VoiceRecorder::RetrySdMount(bool force) {
+    if (!sd_.Retrying() || using_sd_) {
+        return false;
+    }
+    if (!sd_.Retry(force)) {
+        return false;
+    }
+    using_sd_ = true;
+    sd_.EnsureDir(kRecDir);
+    ScanStorage();
+    return true;
 }
 
 std::vector<RecordingItem> VoiceRecorder::Snapshot() const {
@@ -317,11 +298,11 @@ bool VoiceRecorder::GetItem(const std::string& id, RecordingItem* out) const {
 
 void VoiceRecorder::GetStorageBytes(uint64_t* total, uint64_t* free_bytes) const {
     if (total != nullptr) {
-        *total = using_sd_ ? sd_total_bytes_ : kMemPoolMax;
+        *total = using_sd_ ? sd_.TotalBytes() : kMemPoolMax;
     }
     if (free_bytes != nullptr) {
         if (using_sd_) {
-            *free_bytes = sd_free_bytes_;
+            *free_bytes = sd_.FreeBytes();
         } else {
             size_t used = mem_used_;
             if (recording_.load()) {
@@ -444,7 +425,7 @@ uint32_t VoiceRecorder::ComputeRecordingLimitMs() const {
     uint64_t remaining_bytes = 0;
     uint32_t limit = using_sd_ ? kMaxSdMs : kMaxMemMs;
     if (using_sd_) {
-        remaining_bytes = sd_free_bytes_;
+        remaining_bytes = sd_.FreeBytes();
     } else {
         size_t used = mem_used_;
         remaining_bytes = used < kMemPoolMax ? kMemPoolMax - used : 0;
@@ -556,18 +537,130 @@ void VoiceRecorder::RecWriterLoop() {
             continue;
         }
         const int16_t* pcm = pcm_ring_ + (r % kPcmRingSlots) * kPcmSlotSamples;
+        // Raw diagnostics + capture conditioning: 2-stage 80 Hz HPF (DC/rumble)
+        // then frame AGC and soft limiter, written to pcm_proc_ for encoding.
+        for (int i = 0; i < kPcmSlotSamples; ++i) {
+            const int32_t v = pcm[i];
+            const int32_t a = v < 0 ? -v : v;
+            if (a > rec_peak_) rec_peak_ = a;
+            if (a >= 32700) rec_clip_samples_++;
+            rec_sum_sq_ += static_cast<uint64_t>(v * v);
+            const float x = static_cast<float>(v);
+            // 1-pole HPF @4 kHz only for the high-band energy diagnostic.
+            const float hx = 0.4885f * (cap_hf_y_ + x - cap_hf_x_);
+            cap_hf_x_ = x;
+            cap_hf_y_ = hx;
+            rec_hf_sq_ += static_cast<uint64_t>(hx * hx);
+            // 2-stage 1-pole HPF @80 Hz removes DC/rumble before AGC.
+            const float h1 = 0.97927f * (cap_hp1_y_ + x - cap_hp1_x_);
+            cap_hp1_x_ = x;
+            cap_hp1_y_ = h1;
+            const float h2 = 0.97927f * (cap_hp2_y_ + h1 - cap_hp2_x_);
+            cap_hp2_x_ = h1;
+            cap_hp2_y_ = h2;
+            const float sh = cap_sh_b0_ * h2 + cap_sh_z1_;
+            cap_sh_z1_ = cap_sh_b1_ * h2 - cap_sh_a1_ * sh + cap_sh_z2_;
+            cap_sh_z2_ = cap_sh_b2_ * h2 - cap_sh_a2_ * sh;
+            float fv = sh;
+            if (fv > 32767.0f) fv = 32767.0f;
+            if (fv < -32768.0f) fv = -32768.0f;
+            pcm_proc_[i] = static_cast<int16_t>(fv);
+        }
+        rec_total_samples_ += kPcmSlotSamples;
+
+        float frame_sum_sq = 0.0f;
+        for (int i = 0; i < kPcmSlotSamples; ++i) {
+            const float fv = static_cast<float>(pcm_proc_[i]);
+            frame_sum_sq += fv * fv;
+        }
+        const float frame_rms = sqrtf(frame_sum_sq / kPcmSlotSamples);
+        int bin = static_cast<int>(frame_rms) >> 8;
+        if (bin > 127) bin = 127;
+        rec_frame_hist_[bin]++;
+
+        // Natural mode: slow, limited auto-gain instead of levelling everything
+        // to one loudness. Loud phrases stay louder than soft ones; the gain
+        // only drifts over ~1 s, and the maximum boost is +18 dB, so whispers
+        // are still captured but background hiss is not lifted by +30 dB.
+        constexpr float kAgcTargetRms = 2600.0f;  // ~ -22 dBFS
+        constexpr float kAgcMaxGain = 8.0f;       // +18 dB
+        constexpr float kAgcMinGain = 0.25f;      // -12 dB
+        constexpr float kGateGain = 0.50f;        // -6 dB in silence (gentle expander)
+        if (frame_rms < noise_rms_) {
+            noise_rms_ += 0.25f * (frame_rms - noise_rms_);
+        } else if (frame_rms < noise_rms_ * 1.6f) {
+            noise_rms_ += 0.01f * (frame_rms - noise_rms_);
+        }
+        if (noise_rms_ < 20.0f) noise_rms_ = 20.0f;
+        if (noise_rms_ > 600.0f) noise_rms_ = 600.0f;
+        // Low gate: quiet voices/whispers (RMS ~60-130) now pass through to AGC.
+        const float gate_thresh = fmaxf(55.0f, noise_rms_ * 1.5f);
+        const bool speech_frame = frame_rms >= gate_thresh;
+        if (speech_frame) {
+            rec_speech_frames_++;
+            speech_hold_frames_ = 3;
+            if (frame_rms > agc_env_) {
+                agc_env_ = 0.5f * agc_env_ + 0.5f * frame_rms;
+            } else {
+                agc_env_ = 0.90f * agc_env_ + 0.10f * frame_rms;
+            }
+        }
+        float desired = kGateGain;
+        if (speech_frame) {
+            desired = kAgcTargetRms / (agc_env_ > 1.0f ? agc_env_ : 1.0f);
+            if (desired > kAgcMaxGain) desired = kAgcMaxGain;
+            if (desired < kAgcMinGain) desired = kAgcMinGain;
+        } else if (speech_hold_frames_ > 0) {
+            speech_hold_frames_--;
+            desired = agc_gain_;
+        }
+        if (desired < agc_gain_) {
+            agc_gain_ += 0.20f * (desired - agc_gain_);  // slow fall (~0.2 s)
+        } else {
+            agc_gain_ += 0.08f * (desired - agc_gain_);  // slow rise (~0.8 s)
+        }
+        const float gdb = 20.0f * log10f(agc_gain_);
+        if (agc_gain_frames_ == 0) {
+            agc_gain_db_min_ = agc_gain_db_max_ = gdb;
+        } else {
+            if (gdb < agc_gain_db_min_) agc_gain_db_min_ = gdb;
+            if (gdb > agc_gain_db_max_) agc_gain_db_max_ = gdb;
+        }
+        agc_gain_db_sum_ += gdb;
+        agc_gain_frames_++;
+
+        // Apply gain + soft limiter (asymptotic, never hard-clips).
+        constexpr float kKnee = 22000.0f;
+        constexpr float kRange = 32767.0f - kKnee;
+        for (int i = 0; i < kPcmSlotSamples; ++i) {
+            float x = static_cast<float>(pcm_proc_[i]) * agc_gain_;
+            float ax = fabsf(x);
+            if (ax > kKnee) {
+                const float d = ax - kKnee;
+                ax = kKnee + kRange * (d / (d + kRange));
+                x = x < 0 ? -ax : ax;
+            }
+            if (x > 32767.0f) x = 32767.0f;
+            if (x < -32768.0f) x = -32768.0f;
+            const int16_t s = static_cast<int16_t>(x);
+            pcm_proc_[i] = s;
+            const int32_t aa = s < 0 ? -static_cast<int32_t>(s) : s;
+            if (aa > rec_out_peak_) rec_out_peak_ = aa;
+            if (aa >= 32700) rec_out_clip_samples_++;
+        }
+
         esp_audio_enc_in_frame_t in = {
-            .buffer = reinterpret_cast<uint8_t*>(const_cast<int16_t*>(pcm)),
+            .buffer = reinterpret_cast<uint8_t*>(pcm_proc_),
             .len = static_cast<uint32_t>(kPcmSlotSamples * sizeof(int16_t)),
         };
         esp_audio_enc_out_frame_t out = {
             .buffer = enc_out_.data(),
-            .len = static_cast<uint32_t>(std::min(enc_out_size_, 1024)),
+            .len = static_cast<uint32_t>(std::min(enc_out_size_, static_cast<int>(kMaxFrameBytes))),
             .encoded_bytes = 0,
         };
         auto ret = enc_ != nullptr ? esp_opus_enc_process(enc_, &in, &out) : ESP_AUDIO_ERR_FAIL;
         pcm_r_.store(r + 1, std::memory_order_release);
-        if (ret != ESP_AUDIO_ERR_OK || out.encoded_bytes == 0 || out.encoded_bytes > 1024) {
+        if (ret != ESP_AUDIO_ERR_OK || out.encoded_bytes == 0 || out.encoded_bytes > kMaxFrameBytes) {
             rec_overflow_frames_.fetch_add(1);
             continue;
         }
@@ -586,6 +679,47 @@ void VoiceRecorder::RecWriterLoop() {
     // Diagnostic: remaining stack at the deepest point (peak usage), in bytes.
     ESP_LOGI(TAG, "rec_writer done: frames=%u, stack high-water=%u bytes free",
              (unsigned)rec_frames_, (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+    {
+        const uint32_t rms = rec_total_samples_ > 0
+            ? static_cast<uint32_t>(sqrt(static_cast<double>(rec_sum_sq_) / rec_total_samples_))
+            : 0;
+        const uint32_t clip_ppm = rec_total_samples_ > 0
+            ? static_cast<uint32_t>(rec_clip_samples_ * 1000000ULL / rec_total_samples_)
+            : 0;
+        const uint64_t nframes = rec_total_samples_ / kPcmSlotSamples;
+        auto pct = [&](uint64_t p) -> uint32_t {
+            if (nframes == 0) return 0;
+            const uint64_t target = (nframes * p + 99) / 100;
+            uint64_t acc = 0;
+            for (int b = 0; b < 128; ++b) {
+                acc += rec_frame_hist_[b];
+                if (acc >= target) return static_cast<uint32_t>(b) * 256u + 128u;
+            }
+            return 32768;
+        };
+        const uint32_t hf_pm =
+            rec_sum_sq_ > 0 ? static_cast<uint32_t>(rec_hf_sq_ * 1000ULL / rec_sum_sq_) : 0;
+        const uint32_t out_clip_ppm =
+            rec_total_samples_ > 0
+                ? static_cast<uint32_t>(rec_out_clip_samples_ * 1000000ULL / rec_total_samples_)
+                : 0;
+        ESP_LOGI(TAG, "input stats: peak=%ld rms=%lu clip=%lu ppm (%lu/%llu samples)",
+                 static_cast<long>(rec_peak_), static_cast<unsigned long>(rms),
+                 static_cast<unsigned long>(clip_ppm),
+                 static_cast<unsigned long>(rec_clip_samples_),
+                 static_cast<unsigned long long>(rec_total_samples_));
+        ESP_LOGI(TAG, "frame_rms p10=%lu p50=%lu p90=%lu hf=%lu/1000 out_peak=%ld out_clip=%lu ppm",
+                 static_cast<unsigned long>(pct(10)), static_cast<unsigned long>(pct(50)),
+                 static_cast<unsigned long>(pct(90)), static_cast<unsigned long>(hf_pm),
+                 static_cast<long>(rec_out_peak_), static_cast<unsigned long>(out_clip_ppm));
+        ESP_LOGI(TAG, "agc: gain avg=%.1f dB min=%.1f max=%.1f dB noise=%.0f speech=%lu/%llu frames",
+                 agc_gain_frames_ > 0
+                     ? static_cast<float>(agc_gain_db_sum_ / agc_gain_frames_)
+                     : 0.0f,
+                 (double)agc_gain_db_min_, (double)agc_gain_db_max_, (double)noise_rms_,
+                 static_cast<unsigned long>(rec_speech_frames_),
+                 static_cast<unsigned long long>(nframes));
+    }
 
     RecHeader hdr;
     FillHeader(&hdr, rec_created_ts_, rec_name_);
@@ -627,6 +761,14 @@ bool VoiceRecorder::StartRecording() {
     }
     if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) {
         return false;
+    }
+    if (sd_.Retrying()) {
+        // The card is present but the boot-time peak made the first mount fail.
+        // Try once right now; if it still fails, do not start a recording that
+        // would silently land in the volatile PSRAM pool.
+        if (!RetrySdMount(true)) {
+            return false;
+        }
     }
     StopPlayback();
 
@@ -710,13 +852,13 @@ bool VoiceRecorder::StartRecording() {
     cfg.sample_rate = kSampleRate;
     cfg.channel = ESP_AUDIO_MONO;
     cfg.bits_per_sample = ESP_AUDIO_BIT16;
-    cfg.bitrate = 16000;
+    cfg.bitrate = 96000;
     cfg.frame_duration = ESP_OPUS_ENC_FRAME_DURATION_60_MS;
-    cfg.application_mode = ESP_OPUS_ENC_APPLICATION_VOIP;
-    cfg.complexity = 0;
+    cfg.application_mode = ESP_OPUS_ENC_APPLICATION_AUDIO;
+    cfg.complexity = 8;
     cfg.enable_fec = false;
     cfg.enable_dtx = false;
-    cfg.enable_vbr = false;
+    cfg.enable_vbr = true;
     void* enc = nullptr;
     auto ret = esp_opus_enc_open(&cfg, sizeof(cfg), &enc);
     int frame_bytes = 0;
@@ -752,6 +894,8 @@ bool VoiceRecorder::StartRecording() {
     pcm_ring_ = static_cast<int16_t*>(
         heap_caps_malloc(kPcmRingSlots * kPcmSlotSamples * sizeof(int16_t),
                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    pcm_proc_ = static_cast<int16_t*>(
+        heap_caps_malloc(kPcmSlotSamples * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     pcm_sem_ = xSemaphoreCreateCounting(kPcmRingSlots, 0);
     rec_done_sem_ = xSemaphoreCreateBinary();
     auto cleanup_start_fail = [&]() {
@@ -767,6 +911,10 @@ bool VoiceRecorder::StartRecording() {
             heap_caps_free(pcm_ring_);
             pcm_ring_ = nullptr;
         }
+        if (pcm_proc_ != nullptr) {
+            heap_caps_free(pcm_proc_);
+            pcm_proc_ = nullptr;
+        }
         esp_opus_enc_close(enc_);
         enc_ = nullptr;
         if (using_sd_ && rec_file_ != nullptr) {
@@ -777,7 +925,8 @@ bool VoiceRecorder::StartRecording() {
             MemFree(rec_blob_);
         }
     };
-    if (pcm_ring_ == nullptr || pcm_sem_ == nullptr || rec_done_sem_ == nullptr) {
+    if (pcm_ring_ == nullptr || pcm_proc_ == nullptr || pcm_sem_ == nullptr ||
+        rec_done_sem_ == nullptr) {
         ESP_LOGE(TAG, "Failed to create recording sync objects");
         cleanup_start_fail();
         return false;
@@ -785,6 +934,48 @@ bool VoiceRecorder::StartRecording() {
     pcm_w_.store(0);
     pcm_r_.store(0);
     rec_stop_.store(false);
+    rec_peak_ = 0;
+    rec_clip_samples_ = 0;
+    rec_sum_sq_ = 0;
+    rec_total_samples_ = 0;
+    cap_hp1_x_ = cap_hp1_y_ = 0;
+    cap_hp2_x_ = cap_hp2_y_ = 0;
+    {
+        // Mic compensation: high-shelf +3.5 dB @ 2.6 kHz (RBJ, S=0.8, fs=24 kHz).
+        // The capsule's 4 kHz+ energy share is only ~1.4%; this restores some
+        // consonant brightness at capture so both the saved file and playback win.
+        const float fs = static_cast<float>(kSampleRate);
+        const float pi = 3.14159265358979f;
+        const float f0 = 2600.0f;
+        const float db = 3.5f;
+        const float S = 0.8f;
+        const float A = powf(10.0f, db / 40.0f);
+        const float w0 = 2.0f * pi * f0 / fs;
+        const float cw = cosf(w0);
+        const float alpha = sinf(w0) * 0.5f * sqrtf((A + 1.0f / A) * (1.0f / S - 1.0f) + 2.0f);
+        const float two_sqrt_a_alpha = 2.0f * sqrtf(A) * alpha;
+        const float a0 = (A + 1.0f) - (A - 1.0f) * cw + two_sqrt_a_alpha;
+        cap_sh_b0_ = (A * ((A + 1.0f) + (A - 1.0f) * cw + two_sqrt_a_alpha)) / a0;
+        cap_sh_b1_ = (-2.0f * A * ((A - 1.0f) + (A + 1.0f) * cw)) / a0;
+        cap_sh_b2_ = (A * ((A + 1.0f) + (A - 1.0f) * cw - two_sqrt_a_alpha)) / a0;
+        cap_sh_a1_ = (2.0f * ((A - 1.0f) - (A + 1.0f) * cw)) / a0;
+        cap_sh_a2_ = ((A + 1.0f) - (A - 1.0f) * cw - two_sqrt_a_alpha) / a0;
+    }
+    cap_sh_z1_ = cap_sh_z2_ = 0;
+    cap_hf_x_ = cap_hf_y_ = 0;
+    rec_hf_sq_ = 0;
+    memset(rec_frame_hist_, 0, sizeof(rec_frame_hist_));
+    agc_env_ = 0;
+    agc_gain_ = 3.0f;  // +9.5 dB baseline before the slow loop converges
+    agc_gain_db_min_ = 0;
+    agc_gain_db_max_ = 0;
+    agc_gain_db_sum_ = 0;
+    agc_gain_frames_ = 0;
+    noise_rms_ = 50.0f;
+    speech_hold_frames_ = 0;
+    rec_speech_frames_ = 0;
+    rec_out_peak_ = 0;
+    rec_out_clip_samples_ = 0;
     rec_start_us_ = esp_timer_get_time();
     recording_.store(true);
     // esp_audio_codec README: encoder call stack needs ~40 KB (Opus is the
@@ -814,7 +1005,7 @@ bool VoiceRecorder::StartRecording() {
     }
 
     Application::GetInstance().GetAudioService().StartPcmCapture(
-        [this](const int16_t* pcm, size_t samples) { OnPcmFrame(pcm, samples); });
+        [this](const int16_t* pcm, size_t samples) { OnPcmFrame(pcm, samples); }, kSampleRate);
     ESP_LOGI(TAG, "Recording started: id=%s store=%s", rec_id_.c_str(),
              using_sd_ ? "sd" : "mem");
     return true;
@@ -850,6 +1041,10 @@ bool VoiceRecorder::StopRecording() {
     if (pcm_ring_ != nullptr) {
         heap_caps_free(pcm_ring_);
         pcm_ring_ = nullptr;
+    }
+    if (pcm_proc_ != nullptr) {
+        heap_caps_free(pcm_proc_);
+        pcm_proc_ = nullptr;
     }
 
     const std::string id = rec_id_;
@@ -892,6 +1087,7 @@ bool VoiceRecorder::StopRecording() {
     item.created_ts = created;
     item.frames = frames;
     item.bytes = bytes;
+    item.sample_rate = kSampleRate;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         items_.insert(items_.begin(), item);
@@ -993,7 +1189,7 @@ void VoiceRecorder::PlayFeedTask(void* arg) {
         while (ctx->gen == self->play_gen_.load()) {
             uint16_t len = 0;
             if (use_sd) {
-                if (fread(&len, 1, 2, f) != 2 || len == 0 || len > 1024) {
+                if (fread(&len, 1, 2, f) != 2 || len == 0 || len > kMaxFrameBytes) {
                     break;
                 }
             } else {
@@ -1002,7 +1198,7 @@ void VoiceRecorder::PlayFeedTask(void* arg) {
                 }
                 memcpy(&len, mem + mem_pos, 2);
                 mem_pos += 2;
-                if (len == 0 || len > 1024 || mem_pos + len > mem_size) {
+                if (len == 0 || len > kMaxFrameBytes || mem_pos + len > mem_size) {
                     break;
                 }
             }
@@ -1016,7 +1212,7 @@ void VoiceRecorder::PlayFeedTask(void* arg) {
                 mem_pos += len;
             }
             auto pkt = std::make_unique<AudioStreamPacket>();
-            pkt->sample_rate = kSampleRate;
+            pkt->sample_rate = ctx->sample_rate;
             pkt->frame_duration = kFrameMs;
             pkt->playback_id = ctx->playback_id;
             pkt->media_position_ms = idx * kFrameMs;
@@ -1071,6 +1267,7 @@ bool VoiceRecorder::StartFeeder(const std::string& id, uint32_t start_frame) {
     ctx->start_frame = start_frame;
     ctx->gen = gen;
     ctx->playback_id = pid;
+    ctx->sample_rate = item.sample_rate;
     TaskHandle_t th = nullptr;
     if (xTaskCreate(&VoiceRecorder::PlayFeedTask, "rec_play", 4096, ctx, 3, &th) != pdPASS) {
         delete ctx;

@@ -118,6 +118,11 @@ void Application::Initialize() {
     HomeUI::GetInstance().SetChimeCallback([this]() {
         audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS);
     });
+    // Alarm ring tone: its own embedded OGG (C1 electronic beep), replayed by
+    // HomeUI every 3 s; every other prompt keeps using the shared sounds above.
+    HomeUI::GetInstance().SetAlarmSoundCallback([this]() {
+        audio_service_.PlaySound(Lang::Sounds::OGG_ALARM);
+    });
     // Wake the screen if it was already dimmed when a pomodoro session starts.
     HomeUI::GetInstance().SetWakeCallback([this]() {
         Board::GetInstance().SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
@@ -1609,6 +1614,13 @@ bool Application::CanEnterSleepMode() {
     // The recorder app keeps the panel lit while browsing, recording, playing
     // back or naming a memo (the power timer would otherwise dim after 60 s).
     if (HomeUI::GetInstance().IsRecorderActive()) {
+        return false;
+    }
+
+    // The clock app doubles as a desk ornament: the flip-card face (and its
+    // alarm list / editor / ringing page) must stay lit with no 60 s dim and no
+    // battery power-off while it is on screen.
+    if (HomeUI::GetInstance().IsClockActive()) {
         return false;
     }
 

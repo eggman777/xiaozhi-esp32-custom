@@ -148,10 +148,36 @@ public:
     void PlaySound(const std::string_view& sound);
     bool ReadAudioData(std::vector<int16_t>& data, int sample_rate, int samples);
     // Local microphone capture for the voice recorder: 16 kHz mono, 60 ms frames.
-    void StartPcmCapture(std::function<void(const int16_t* pcm, size_t samples)> callback);
+    void StartPcmCapture(std::function<void(const int16_t* pcm, size_t samples)> callback,
+                         int sample_rate = 16000);
     void StopPcmCapture();
     void ResetDecoder();
     void SetModelsList(srmodel_list_t* models_list);
+    // Playback tone shaping for locally recorded clips (small speaker sounds
+    // muffled: remove rumble and lift presence). Only affects recorder playback.
+    struct RecPlaybackEq {
+        struct Biquad {
+            float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
+            float z1 = 0, z2 = 0;
+            inline float Process(float x) {
+                const float y = b0 * x + z1;
+                z1 = b1 * x - a1 * y + z2;
+                z2 = b2 * x - a2 * y;
+                return y;
+            }
+            inline void Reset() { z1 = z2 = 0; }
+        };
+        std::mutex mutex;
+        bool ready = false;
+        int rate = 0;
+        Biquad hp;
+        Biquad peak;
+        Biquad shelf;
+        void Configure(int sample_rate);
+        void ResetState();
+        void Process(int16_t* pcm, size_t samples, int sample_rate);
+    };
+    RecPlaybackEq rec_eq_;
 
 private:
     AudioCodec* codec_ = nullptr;
@@ -164,6 +190,7 @@ private:
     std::mutex input_resampler_mutex_;
     std::mutex pcm_capture_mutex_;
     std::function<void(const int16_t* pcm, size_t samples)> pcm_capture_cb_;
+    int pcm_capture_rate_ = 16000;
     esp_ae_rate_cvt_handle_t input_resampler_ = nullptr;
     esp_ae_rate_cvt_handle_t output_resampler_ = nullptr;
 

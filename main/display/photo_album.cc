@@ -7,11 +7,11 @@
 #include <esp_err.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_partition.h>
 #include <esp_rom_crc.h>
-#include <esp_timer.h>
-#include <freertos/task.h>
 
 #include "jpeg_to_image.h"
+#include "sd_storage.h"
 
 #define TAG "PhotoAlbum"
 
@@ -28,60 +28,65 @@ extern const size_t album_demo_03_jpg_len;
 
 namespace {
 
-// ---- On-flash layout ------------------------------------------------------
+// ---- On-card layout -------------------------------------------------------
 //
-// The 8 MB "assets" partition holds the mmap'ed assets pack from offset 0
-// (~3.9 MB in this build) followed by erased flash. The album owns the LAST
-// 2 MB of that partition:
+//   /sdcard/album/index_a.bin   alternating index snapshots (slot 0 / 1)
+//   /sdcard/album/index_b.bin
+//   /sdcard/album/p<id>.jpg     one file per photo (id = Entry::offset)
 //
-//   0x000000 .. 0x000FFF   index slot A (4 KB sector)
-//   0x001000 .. 0x001FFF   index slot B (4 KB sector)
-//   0x002000 .. 0x1FFFFF   data area: 510 sectors of 4 KB; JPEG blobs are
-//                          stored in whole sectors at any free position, the
-//                          index bitmap says which sectors are in use.
-//
-// Index v2 (this file): magic, version 2, count, seq, crc, 64-byte sector
-// bitmap, then `count` Entry records (37 bytes each). Deleting a photo clears
-// its bitmap bits immediately, so freed space is reusable on the next upload.
-//
-// Index v1 (older firmware): magic, version 1, count, seq, data_used, crc,
-// then 36-byte records (no flags). Still readable: entries are loaded and the
-// bitmap is rebuilt from their offsets; the next mutation rewrites v2.
-//
-// The two index sectors are written alternately (higher seq wins) so a power
-// loss while saving leaves the previous index intact. Each entry keeps its own
-// CRC; the index CRC covers header (bitmap included) + entry table. Because
-// the region starts at 6 MB, an assets download (<= ~4 MB) never erases it; if
-// a future assets pack ever reaches into it, the magic/CRC check reports an
-// empty library instead of decoding garbage.
-constexpr const char* kAssetsLabel = "assets";
-constexpr size_t kRegionOffset = 6u * 1024u * 1024u;
-constexpr size_t kRegionSize = 2u * 1024u * 1024u;
-constexpr size_t kSectorSize = 4096;
-constexpr size_t kDataAreaOffset = 2 * kSectorSize;
-constexpr size_t kDataAreaSize = kRegionSize - kDataAreaOffset;
-constexpr int kTotalSectors = static_cast<int>(kDataAreaSize / kSectorSize);
-constexpr int kBitmapBytes = PhotoAlbum::kBitmapBytes;
+// Index v3: magic, version 3, count, seq, crc, next_id, then `count` Entry
+// records (37 bytes each). The two index files alternate and the higher seq
+// wins, so a power loss while saving leaves the previous index intact.
+// A photo file is written and closed before the index that references it, and
+// removed only after the index that dropped it, so the index never points at
+// a missing blob on a clean path.
+constexpr const char* kAlbumDir = "/sdcard/album";
+constexpr const char* kIndexName[2] = {"index_a.bin", "index_b.bin"};
 constexpr uint32_t kIndexMagic = 0x4D424C41;  // "ALBM" little-endian
-constexpr uint16_t kIndexVersionV2 = 2;
-constexpr uint16_t kIndexVersionV1 = 1;
+constexpr uint16_t kIndexVersionV3 = 3;
 constexpr size_t kEntrySize = sizeof(PhotoAlbum::Entry);  // 37
-constexpr size_t kEntrySizeV1 = 36;                       // offset,size,crc,name[24]
 
-static_assert(PhotoAlbum::kTotalSectors == kTotalSectors, "sector count mismatch");
-static_assert(kEntrySize == 37, "on-flash entry layout changed");
-static_assert(kBitmapBytes == 64, "bitmap must cover 510 sectors");
-
-struct __attribute__((packed)) IndexHeaderV2 {
+struct __attribute__((packed)) IndexHeaderV3 {
     uint32_t magic;
     uint16_t version;
     uint16_t count;
     uint32_t seq;
     uint32_t crc;
-    uint8_t bitmap[kBitmapBytes];
+    uint32_t next_id;
+};
+static_assert(sizeof(IndexHeaderV3) == 20, "v3 header layout changed");
+static_assert(kEntrySize == 37, "entry layout changed");
+
+constexpr size_t kIndexBlobMax =
+    sizeof(IndexHeaderV3) + static_cast<size_t>(PhotoAlbum::kMaxPhotos) * kEntrySize;
+
+// ---- Legacy flash layout (v1/v2, read-only migration source) --------------
+//
+// Older firmware kept up to 64 photos in the LAST 2 MB of the 8 MB "assets"
+// partition: two 4 KB index sectors followed by a 510-sector data area.
+constexpr const char* kAssetsLabel = "assets";
+constexpr size_t kLegacyRegionOffset = 6u * 1024u * 1024u;
+constexpr size_t kLegacyRegionSize = 2u * 1024u * 1024u;
+constexpr size_t kLegacySectorSize = 4096;
+constexpr size_t kLegacyDataAreaOffset = 2 * kLegacySectorSize;
+constexpr size_t kLegacyDataAreaSize = kLegacyRegionSize - kLegacyDataAreaOffset;
+constexpr int kLegacyTotalSectors = static_cast<int>(kLegacyDataAreaSize / kLegacySectorSize);
+constexpr int kLegacyBitmapBytes = (kLegacyTotalSectors + 7) / 8;  // 64
+constexpr int kLegacyMaxPhotos = 64;
+constexpr uint16_t kLegacyVersionV2 = 2;
+constexpr uint16_t kLegacyVersionV1 = 1;
+constexpr size_t kLegacyEntrySizeV1 = 36;
+
+struct __attribute__((packed)) LegacyHeaderV2 {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t count;
+    uint32_t seq;
+    uint32_t crc;
+    uint8_t bitmap[kLegacyBitmapBytes];
 };
 
-struct __attribute__((packed)) IndexHeaderV1 {
+struct __attribute__((packed)) LegacyHeaderV1 {
     uint32_t magic;
     uint16_t version;
     uint16_t count;
@@ -90,27 +95,20 @@ struct __attribute__((packed)) IndexHeaderV1 {
     uint32_t crc;
 };
 
-struct __attribute__((packed)) EntryV1 {
+struct __attribute__((packed)) LegacyEntryV1 {
     uint32_t offset;
     uint32_t size;
     uint32_t crc;
     char name[24];
 };
 
-static_assert(sizeof(IndexHeaderV2) == 80, "v2 header layout changed");
-static_assert(sizeof(IndexHeaderV1) == 20, "v1 header layout changed");
-static_assert(sizeof(EntryV1) == kEntrySizeV1, "v1 entry layout changed");
+static_assert(sizeof(LegacyHeaderV2) == 80, "legacy v2 header layout changed");
+static_assert(sizeof(LegacyHeaderV1) == 20, "legacy v1 header layout changed");
+static_assert(sizeof(LegacyEntryV1) == kLegacyEntrySizeV1, "legacy entry layout changed");
+static_assert(PhotoAlbum::kMaxPhotos <= 64 || sizeof(LegacyHeaderV2) + 64 * 37 <= kIndexBlobMax,
+              "legacy index must fit the scratch blob");
 
-constexpr size_t kIndexBlobMax = sizeof(IndexHeaderV2) + static_cast<size_t>(PhotoAlbum::kMaxPhotos) * kEntrySize;
-
-// Shared scratch buffers, only touched while the album mutex is held.
-uint8_t s_index_buf[kIndexBlobMax];
-PhotoAlbum::Entry s_entries_scratch[PhotoAlbum::kMaxPhotos];
-uint8_t s_bitmap_scratch[kBitmapBytes];
-
-// Compaction scratch (also mutex-protected).
-PhotoAlbum::Entry s_compact_entries[PhotoAlbum::kMaxPhotos];
-uint8_t s_compact_bitmap[kBitmapBytes];
+constexpr size_t kLegacyBlobMax = 4096;  // > 80 + 64 * 37 (2448)
 
 struct DemoBlob {
     const uint8_t* data;
@@ -124,17 +122,12 @@ const DemoBlob kDemoBlobs[] = {
 };
 constexpr int kDemoCount = static_cast<int>(sizeof(kDemoBlobs) / sizeof(kDemoBlobs[0]));
 
-inline int SectorCount(size_t bytes) {
-    return static_cast<int>((bytes + kSectorSize - 1) / kSectorSize);
-}
-
 inline uint32_t Crc32(uint32_t seed, const void* data, size_t len) {
-    return esp_rom_crc32_le(seed, static_cast<const uint8_t*>(data),
-                            static_cast<uint32_t>(len));
+    return esp_rom_crc32_le(seed, static_cast<const uint8_t*>(data), static_cast<uint32_t>(len));
 }
 
-uint32_t IndexCrcV2(const IndexHeaderV2& header, const PhotoAlbum::Entry* entries, int count) {
-    IndexHeaderV2 tmp = header;
+uint32_t IndexCrcV3(const IndexHeaderV3& header, const PhotoAlbum::Entry* entries, int count) {
+    IndexHeaderV3 tmp = header;
     tmp.crc = 0;
     uint32_t c = Crc32(0, &tmp, sizeof(tmp));
     if (count > 0 && entries != nullptr) {
@@ -143,14 +136,16 @@ uint32_t IndexCrcV2(const IndexHeaderV2& header, const PhotoAlbum::Entry* entrie
     return c;
 }
 
-uint32_t IndexCrcV1(const IndexHeaderV1& header, const EntryV1* entries, int count) {
-    IndexHeaderV1 tmp = header;
-    tmp.crc = 0;
-    uint32_t c = Crc32(0, &tmp, sizeof(tmp));
-    if (count > 0 && entries != nullptr) {
-        c = Crc32(c, entries, static_cast<size_t>(count) * kEntrySizeV1);
+bool ValidEntryV3(const PhotoAlbum::Entry& e) {
+    if (e.size == 0 || e.size > PhotoAlbum::kMaxJpegBytes || e.offset == 0) {
+        return false;
     }
-    return c;
+    for (size_t i = 0; i < sizeof(e.name); ++i) {
+        if (e.name[i] == '\0') {
+            return true;
+        }
+    }
+    return false;
 }
 
 inline bool BitTest(const uint8_t* bm, int sector) {
@@ -166,16 +161,8 @@ inline void BitSet(uint8_t* bm, int sector, bool on) {
     }
 }
 
-void MarkRange(uint8_t* bm, int start, int sectors, bool used) {
-    for (int s = start; s < start + sectors; ++s) {
-        if (s >= 0 && s < kTotalSectors) {
-            BitSet(bm, s, used);
-        }
-    }
-}
-
 bool RangeAllSet(const uint8_t* bm, int start, int sectors) {
-    if (start < 0 || sectors <= 0 || start + sectors > kTotalSectors) {
+    if (start < 0 || sectors <= 0 || start + sectors > kLegacyTotalSectors) {
         return false;
     }
     for (int s = start; s < start + sectors; ++s) {
@@ -188,31 +175,12 @@ bool RangeAllSet(const uint8_t* bm, int start, int sectors) {
 
 int CountUsedSectors(const uint8_t* bm) {
     int used = 0;
-    for (int s = 0; s < kTotalSectors; ++s) {
+    for (int s = 0; s < kLegacyTotalSectors; ++s) {
         if (BitTest(bm, s)) {
             ++used;
         }
     }
     return used;
-}
-
-// First-fit search for `need` consecutive free sectors; -1 when fragmented.
-int FindFreeRun(const uint8_t* bm, int need) {
-    int run = 0;
-    int start = -1;
-    for (int s = 0; s < kTotalSectors; ++s) {
-        if (!BitTest(bm, s)) {
-            if (run == 0) {
-                start = s;
-            }
-            if (++run >= need) {
-                return start;
-            }
-        } else {
-            run = 0;
-        }
-    }
-    return -1;
 }
 
 void SanitizeName(const char* in, char* out, size_t cap) {
@@ -262,19 +230,142 @@ void SanitizeName(const char* in, char* out, size_t cap) {
     out[n] = '\0';
 }
 
-// Validates the common fields of a v2 entry and returns its sector span.
-bool EntrySpan(const PhotoAlbum::Entry& e, int* start_out, int* sectors_out) {
-    if (e.size == 0 || e.size > PhotoAlbum::kMaxJpegBytes || (e.offset % kSectorSize) != 0) {
+// ---- Legacy flash readers (migration only) --------------------------------
+
+inline int LegacySectorCount(size_t bytes) {
+    return static_cast<int>((bytes + kLegacySectorSize - 1) / kLegacySectorSize);
+}
+
+bool LegacyEntrySpan(const PhotoAlbum::Entry& e, int* start_out, int* sectors_out) {
+    if (e.size == 0 || e.size > PhotoAlbum::kMaxJpegBytes || (e.offset % kLegacySectorSize) != 0) {
         return false;
     }
-    const int start = static_cast<int>(e.offset / kSectorSize);
-    const int n = SectorCount(e.size);
-    if (start < 0 || n <= 0 || start + n > kTotalSectors) {
+    const int start = static_cast<int>(e.offset / kLegacySectorSize);
+    const int n = LegacySectorCount(e.size);
+    if (start < 0 || n <= 0 || start + n > kLegacyTotalSectors) {
         return false;
     }
     *start_out = start;
     *sectors_out = n;
     return true;
+}
+
+uint32_t LegacyIndexCrcV2(const LegacyHeaderV2& header, const PhotoAlbum::Entry* entries, int count) {
+    LegacyHeaderV2 tmp = header;
+    tmp.crc = 0;
+    uint32_t c = Crc32(0, &tmp, sizeof(tmp));
+    if (count > 0 && entries != nullptr) {
+        c = Crc32(c, entries, static_cast<size_t>(count) * kEntrySize);
+    }
+    return c;
+}
+
+uint32_t LegacyIndexCrcV1(const LegacyHeaderV1& header, const LegacyEntryV1* entries, int count) {
+    LegacyHeaderV1 tmp = header;
+    tmp.crc = 0;
+    uint32_t c = Crc32(0, &tmp, sizeof(tmp));
+    if (count > 0 && entries != nullptr) {
+        c = Crc32(c, entries, static_cast<size_t>(count) * kLegacyEntrySizeV1);
+    }
+    return c;
+}
+
+bool ReadLegacySlot(const esp_partition_t* part, int slot, uint8_t* blob, int* count_out,
+                    uint32_t* seq_out, PhotoAlbum::Entry* entries_out, uint8_t* bitmap_out) {
+    const size_t off = kLegacyRegionOffset + static_cast<size_t>(slot) * kLegacySectorSize;
+    if (esp_partition_read(part, off, blob, kLegacyBlobMax) != ESP_OK) {
+        return false;
+    }
+    uint32_t magic = 0;
+    uint16_t version = 0;
+    memcpy(&magic, blob, sizeof(magic));
+    memcpy(&version, blob + offsetof(LegacyHeaderV2, version), sizeof(version));
+    if (magic != kIndexMagic) {
+        return false;
+    }
+
+    if (version == kLegacyVersionV2) {
+        LegacyHeaderV2 h = {};
+        memcpy(&h, blob, sizeof(h));
+        if (h.count > kLegacyMaxPhotos) {
+            return false;
+        }
+        // Bits beyond the data area (sectors 510, 511) must be clear.
+        if ((h.bitmap[kLegacyBitmapBytes - 1] & 0xC0) != 0) {
+            return false;
+        }
+        const int count = static_cast<int>(h.count);
+        memcpy(entries_out, blob + sizeof(LegacyHeaderV2),
+               static_cast<size_t>(count) * kEntrySize);
+        if (LegacyIndexCrcV2(h, entries_out, count) != h.crc) {
+            return false;
+        }
+        int sum = 0;
+        for (int i = 0; i < count; ++i) {
+            int start = 0;
+            int n = 0;
+            if (!LegacyEntrySpan(entries_out[i], &start, &n) ||
+                !RangeAllSet(h.bitmap, start, n)) {
+                return false;
+            }
+            sum += n;
+        }
+        if (sum != CountUsedSectors(h.bitmap)) {
+            return false;
+        }
+        memcpy(bitmap_out, h.bitmap, kLegacyBitmapBytes);
+        *count_out = count;
+        *seq_out = h.seq;
+        return true;
+    }
+
+    if (version == kLegacyVersionV1) {
+        LegacyHeaderV1 h = {};
+        memcpy(&h, blob, sizeof(h));
+        if (h.count > kLegacyMaxPhotos || h.data_used > kLegacyDataAreaSize ||
+            (h.data_used % kLegacySectorSize) != 0) {
+            return false;
+        }
+        const int count = static_cast<int>(h.count);
+        const LegacyEntryV1* on_flash = nullptr;
+        if (count > 0) {
+            on_flash = reinterpret_cast<const LegacyEntryV1*>(blob + sizeof(LegacyHeaderV1));
+            if (LegacyIndexCrcV1(h, on_flash, count) != h.crc) {
+                return false;
+            }
+        }
+        memset(bitmap_out, 0, kLegacyBitmapBytes);
+        const int used_limit = static_cast<int>(h.data_used / kLegacySectorSize);
+        for (int i = 0; i < count; ++i) {
+            LegacyEntryV1 ev = {};
+            memcpy(&ev, blob + sizeof(LegacyHeaderV1) +
+                            static_cast<size_t>(i) * kLegacyEntrySizeV1,
+                   sizeof(ev));
+            PhotoAlbum::Entry e = {};
+            e.offset = ev.offset;
+            e.size = ev.size;
+            e.crc = ev.crc;
+            memcpy(e.name, ev.name, sizeof(e.name));
+            e.flags = 0;
+            int start = 0;
+            int n = 0;
+            if (!LegacyEntrySpan(e, &start, &n) || start + n > used_limit) {
+                return false;
+            }
+            for (int s = start; s < start + n; ++s) {
+                if (BitTest(bitmap_out, s)) {
+                    return false;
+                }
+                BitSet(bitmap_out, s, true);
+            }
+            entries_out[i] = e;
+        }
+        *count_out = count;
+        *seq_out = h.seq;
+        return true;
+    }
+
+    return false;
 }
 
 }  // namespace
@@ -286,20 +377,26 @@ PhotoAlbum& PhotoAlbum::GetInstance() {
 
 PhotoAlbum::PhotoAlbum() {
     mutex_ = xSemaphoreCreateMutex();
-    memset(bitmap_, 0, sizeof(bitmap_));
-    memset(entries_, 0, sizeof(entries_));
     Lock();
-    if (LocatePartitionLocked()) {
-        store_ok_ = LoadIndexLocked();
-    } else {
-        store_ok_ = false;
-    }
+    store_ok_ = InitStoreLocked();
     Unlock();
-    ESP_LOGI(TAG, "store %s: %d photo(s), %d/%d sectors used", store_ok_ ? "ready" : "unavailable",
-             count_, CountUsedSectors(bitmap_), kTotalSectors);
+    ESP_LOGI(TAG, "store %s: %d photo(s), next_id=%lu", store_ok_ ? "ready" : "unavailable",
+             count_, static_cast<unsigned long>(next_id_));
 }
 
 PhotoAlbum::~PhotoAlbum() {
+    if (entries_ != nullptr) {
+        heap_caps_free(entries_);
+        entries_ = nullptr;
+    }
+    if (scratch_entries_ != nullptr) {
+        heap_caps_free(scratch_entries_);
+        scratch_entries_ = nullptr;
+    }
+    if (blob_buf_ != nullptr) {
+        heap_caps_free(blob_buf_);
+        blob_buf_ = nullptr;
+    }
     if (mutex_ != nullptr) {
         vSemaphoreDelete(mutex_);
         mutex_ = nullptr;
@@ -318,189 +415,211 @@ void PhotoAlbum::Unlock() const {
     }
 }
 
-bool PhotoAlbum::LocatePartitionLocked() {
-    if (partition_ != nullptr) {
+void PhotoAlbum::PhotoPath(uint32_t id, char* out, size_t cap) {
+    snprintf(out, cap, "%s/p%08lx.jpg", kAlbumDir, static_cast<unsigned long>(id));
+}
+
+bool PhotoAlbum::AllocBuffersLocked() {
+    if (entries_ != nullptr && scratch_entries_ != nullptr && blob_buf_ != nullptr) {
         return true;
     }
-    partition_ = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
-                                          ESP_PARTITION_SUBTYPE_DATA_SPIFFS, kAssetsLabel);
-    if (partition_ == nullptr) {
-        ESP_LOGW(TAG, "assets partition not found; album uses demo photos only");
+    const size_t table = static_cast<size_t>(kMaxPhotos) * sizeof(Entry);
+    if (entries_ == nullptr) {
+        entries_ = static_cast<Entry*>(
+            heap_caps_malloc(table, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
+    if (scratch_entries_ == nullptr) {
+        scratch_entries_ = static_cast<Entry*>(
+            heap_caps_malloc(table, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
+    if (blob_buf_ == nullptr) {
+        blob_buf_ = static_cast<uint8_t*>(
+            heap_caps_malloc(kIndexBlobMax, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
+    if (entries_ == nullptr || scratch_entries_ == nullptr || blob_buf_ == nullptr) {
+        ESP_LOGE(TAG, "no PSRAM for album buffers (%u bytes)", static_cast<unsigned>(table * 2));
+        if (entries_ != nullptr) {
+            heap_caps_free(entries_);
+            entries_ = nullptr;
+        }
+        if (scratch_entries_ != nullptr) {
+            heap_caps_free(scratch_entries_);
+            scratch_entries_ = nullptr;
+        }
+        if (blob_buf_ != nullptr) {
+            heap_caps_free(blob_buf_);
+            blob_buf_ = nullptr;
+        }
         return false;
     }
-    if (partition_->size < kRegionOffset + kRegionSize) {
-        ESP_LOGW(TAG, "assets partition (%lu bytes) too small for the album region",
-                 static_cast<unsigned long>(partition_->size));
-        partition_ = nullptr;
+    memset(entries_, 0, table);
+    memset(scratch_entries_, 0, table);
+    return true;
+}
+
+bool PhotoAlbum::InitStoreLocked() {
+    if (!AllocBuffersLocked()) {
         return false;
+    }
+    SdStorage& sd = SdStorage::GetInstance();
+    if (!sd.EnsureMounted()) {
+        return false;
+    }
+    if (!sd.EnsureDir(kAlbumDir)) {
+        ESP_LOGW(TAG, "cannot create %s", kAlbumDir);
+        return false;
+    }
+    if (!LoadIndexLocked()) {
+        return false;
+    }
+    if (active_slot_ < 0) {
+        // The card has no index yet: copy the legacy flash album over once.
+        MigrateLegacyFlashLocked();
     }
     return true;
 }
 
-bool PhotoAlbum::ReadSlotLocked(int slot, int* count_out, uint32_t* seq_out,
-                                Entry* entries_out, uint8_t* bitmap_out) {
-    const size_t off = kRegionOffset + static_cast<size_t>(slot) * kSectorSize;
-    if (esp_partition_read(partition_, off, s_index_buf, sizeof(IndexHeaderV2)) != ESP_OK) {
-        return false;
-    }
-    uint32_t magic = 0;
-    uint16_t version = 0;
-    memcpy(&magic, s_index_buf, sizeof(magic));
-    memcpy(&version, s_index_buf + offsetof(IndexHeaderV2, version), sizeof(version));
-    if (magic != kIndexMagic) {
-        return false;
-    }
-
-    if (version == kIndexVersionV2) {
-        if (esp_partition_read(partition_, off, s_index_buf, kIndexBlobMax) != ESP_OK) {
-            return false;
-        }
-        IndexHeaderV2 h = {};
-        memcpy(&h, s_index_buf, sizeof(h));
-        if (h.count > kMaxPhotos) {
-            return false;
-        }
-        // Bits beyond the data area (sectors 510, 511) must be clear.
-        if ((h.bitmap[kBitmapBytes - 1] & 0xC0) != 0) {
-            return false;
-        }
-        const int count = static_cast<int>(h.count);
-        memcpy(entries_out, s_index_buf + sizeof(IndexHeaderV2), static_cast<size_t>(count) * kEntrySize);
-        if (IndexCrcV2(h, entries_out, count) != h.crc) {
-            return false;
-        }
-        int sum = 0;
-        for (int i = 0; i < count; ++i) {
-            int start = 0;
-            int n = 0;
-            if (!EntrySpan(entries_out[i], &start, &n) || !RangeAllSet(h.bitmap, start, n)) {
-                return false;
-            }
-            sum += n;
-        }
-        // No overlaps: every used sector belongs to exactly one entry.
-        if (sum != CountUsedSectors(h.bitmap)) {
-            return false;
-        }
-        memcpy(bitmap_out, h.bitmap, kBitmapBytes);
-        *count_out = count;
-        *seq_out = h.seq;
-        return true;
-    }
-
-    if (version == kIndexVersionV1) {
-        IndexHeaderV1 h = {};
-        if (esp_partition_read(partition_, off, &h, sizeof(h)) != ESP_OK) {
-            return false;
-        }
-        if (h.count > kMaxPhotos || h.data_used > kDataAreaSize ||
-            (h.data_used % kSectorSize) != 0) {
-            return false;
-        }
-        const int count = static_cast<int>(h.count);
-        if (count > 0) {
-            const size_t entries_bytes = static_cast<size_t>(count) * kEntrySizeV1;
-            if (entries_bytes > kIndexBlobMax) {
-                return false;
-            }
-            if (esp_partition_read(partition_, off + sizeof(IndexHeaderV1), s_index_buf,
-                                   entries_bytes) != ESP_OK) {
-                return false;
-            }
-            const EntryV1* on_flash = reinterpret_cast<const EntryV1*>(s_index_buf);
-            if (IndexCrcV1(h, on_flash, count) != h.crc) {
-                return false;
-            }
-        }
-        memset(bitmap_out, 0, kBitmapBytes);
-        const int used_limit = static_cast<int>(h.data_used / kSectorSize);
-        for (int i = 0; i < count; ++i) {
-            EntryV1 ev = {};
-            memcpy(&ev, s_index_buf + static_cast<size_t>(i) * kEntrySizeV1, sizeof(ev));
-            Entry e = {};
-            e.offset = ev.offset;
-            e.size = ev.size;
-            e.crc = ev.crc;
-            memcpy(e.name, ev.name, sizeof(e.name));
-            e.flags = 0;
-            int start = 0;
-            int n = 0;
-            if (!EntrySpan(e, &start, &n) || start + n > used_limit) {
-                return false;
-            }
-            // v1 could not overlap, but be strict while rebuilding the map.
-            for (int s = start; s < start + n; ++s) {
-                if (BitTest(bitmap_out, s)) {
-                    return false;
-                }
-                BitSet(bitmap_out, s, true);
-            }
-            entries_out[i] = e;
-        }
-        *count_out = count;
-        *seq_out = h.seq;
-        return true;
-    }
-
-    return false;
-}
-
 bool PhotoAlbum::LoadIndexLocked() {
+    if (entries_ == nullptr || scratch_entries_ == nullptr || blob_buf_ == nullptr) {
+        return false;
+    }
     int c0 = 0;
     int c1 = 0;
     uint32_t s0 = 0;
     uint32_t s1 = 0;
-    // Slot 0 parses straight into the live arrays; slot 1 into scratch.
-    const bool ok0 = ReadSlotLocked(0, &c0, &s0, entries_, bitmap_);
-    const bool ok1 = ReadSlotLocked(1, &c1, &s1, s_entries_scratch, s_bitmap_scratch);
+    uint32_t n0 = 1;
+    uint32_t n1 = 1;
+    // Slot 0 parses straight into the live table; slot 1 into scratch.
+    const bool ok0 = ReadIndexSlotLocked(0, &c0, &s0, &n0, entries_);
+    const bool ok1 = ReadIndexSlotLocked(1, &c1, &s1, &n1, scratch_entries_);
     if (!ok0 && !ok1) {
         count_ = 0;
         seq_ = 0;
         active_slot_ = -1;
-        memset(bitmap_, 0, sizeof(bitmap_));
+        next_id_ = 1;
         return true;
     }
+    uint32_t next_id = 1;
     if (ok1 && (!ok0 || s1 > s0)) {
-        memcpy(entries_, s_entries_scratch, static_cast<size_t>(c1) * sizeof(Entry));
-        memcpy(bitmap_, s_bitmap_scratch, kBitmapBytes);
+        memcpy(entries_, scratch_entries_, static_cast<size_t>(c1) * sizeof(Entry));
         count_ = c1;
         seq_ = s1;
         active_slot_ = 1;
+        next_id = n1;
     } else {
         count_ = c0;
         seq_ = s0;
         active_slot_ = 0;
+        next_id = n0;
+    }
+    // The next file id must always be above every id still in the index.
+    uint32_t max_id = 0;
+    for (int i = 0; i < count_; ++i) {
+        if (entries_[i].offset > max_id) {
+            max_id = entries_[i].offset;
+        }
+    }
+    next_id_ = (next_id > max_id) ? next_id : max_id + 1;
+    if (next_id_ == 0) {
+        next_id_ = 1;
     }
     return true;
 }
 
-bool PhotoAlbum::WriteIndexLocked(const Entry* entries, int count, const uint8_t* bitmap) {
-    if (!store_ok_ || partition_ == nullptr || count < 0 || count > kMaxPhotos || bitmap == nullptr) {
+bool PhotoAlbum::ReadIndexSlotLocked(int slot, int* count_out, uint32_t* seq_out,
+                                     uint32_t* next_id_out, Entry* entries_out) {
+    if (blob_buf_ == nullptr || entries_out == nullptr || slot < 0 || slot > 1) {
         return false;
     }
-    IndexHeaderV2 h = {};
+    char path[64];
+    snprintf(path, sizeof(path), "%s/%s", kAlbumDir, kIndexName[slot]);
+    FILE* f = fopen(path, "rb");
+    if (f == nullptr) {
+        return false;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return false;
+    }
+    const long fsz = ftell(f);
+    if (fsz < static_cast<long>(sizeof(IndexHeaderV3)) ||
+        fsz > static_cast<long>(kIndexBlobMax) || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return false;
+    }
+    const size_t len = static_cast<size_t>(fsz);
+    const bool read_ok = fread(blob_buf_, 1, len, f) == len;
+    fclose(f);
+    if (!read_ok) {
+        return false;
+    }
+    IndexHeaderV3 h = {};
+    memcpy(&h, blob_buf_, sizeof(h));
+    if (h.magic != kIndexMagic || h.version != kIndexVersionV3) {
+        return false;
+    }
+    if (h.count > kMaxPhotos || h.next_id == 0) {
+        return false;
+    }
+    if (len != sizeof(h) + static_cast<size_t>(h.count) * kEntrySize) {
+        return false;
+    }
+    if (h.count > 0) {
+        memcpy(entries_out, blob_buf_ + sizeof(h), static_cast<size_t>(h.count) * kEntrySize);
+    }
+    if (IndexCrcV3(h, entries_out, h.count) != h.crc) {
+        return false;
+    }
+    for (int i = 0; i < static_cast<int>(h.count); ++i) {
+        if (!ValidEntryV3(entries_out[i])) {
+            return false;
+        }
+    }
+    *count_out = static_cast<int>(h.count);
+    *seq_out = h.seq;
+    *next_id_out = h.next_id;
+    return true;
+}
+
+bool PhotoAlbum::WriteIndexLocked(const Entry* entries, int count, uint32_t next_id) {
+    // Note: store_ok_ is not checked here because the first index write can
+    // happen inside InitStoreLocked() (legacy flash migration) before the
+    // caller stores its return value.
+    if (blob_buf_ == nullptr || count < 0 || count > kMaxPhotos || next_id == 0 ||
+        (count > 0 && entries == nullptr)) {
+        return false;
+    }
+    IndexHeaderV3 h = {};
     h.magic = kIndexMagic;
-    h.version = kIndexVersionV2;
+    h.version = kIndexVersionV3;
     h.count = static_cast<uint16_t>(count);
     h.seq = seq_ + 1;
-    memcpy(h.bitmap, bitmap, kBitmapBytes);
-    h.crc = IndexCrcV2(h, entries, count);
-    memcpy(s_index_buf, &h, sizeof(h));
+    h.next_id = next_id;
+    h.crc = IndexCrcV3(h, entries, count);
+    memcpy(blob_buf_, &h, sizeof(h));
     if (count > 0) {
-        memcpy(s_index_buf + sizeof(h), entries, static_cast<size_t>(count) * kEntrySize);
+        memcpy(blob_buf_ + sizeof(h), entries, static_cast<size_t>(count) * kEntrySize);
     }
+    const size_t blob_len = sizeof(h) + static_cast<size_t>(count) * kEntrySize;
 
-    // Alternate sectors so the previously saved index stays intact until the
+    // Alternate files so the previously saved index stays intact until the
     // new one is fully written.
     const int target = (active_slot_ == 0) ? 1 : 0;
-    const size_t off = kRegionOffset + static_cast<size_t>(target) * kSectorSize;
-    const size_t blob_len = sizeof(h) + static_cast<size_t>(count) * kEntrySize;
-    esp_err_t err = esp_partition_erase_range(partition_, off, kSectorSize);
-    if (err == ESP_OK) {
-        err = esp_partition_write(partition_, off, s_index_buf, blob_len);
+    char path[64];
+    snprintf(path, sizeof(path), "%s/%s", kAlbumDir, kIndexName[target]);
+    FILE* f = fopen(path, "wb");
+    bool ok = (f != nullptr);
+    if (ok) {
+        ok = fwrite(blob_buf_, 1, blob_len, f) == blob_len;
     }
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "index write failed: %s", esp_err_to_name(err));
+    if (ok) {
+        ok = fflush(f) == 0;
+    }
+    if (f != nullptr && fclose(f) != 0) {
+        ok = false;
+    }
+    if (!ok) {
+        ESP_LOGE(TAG, "index write failed: %s", path);
         return false;
     }
     seq_ = h.seq;
@@ -508,104 +627,120 @@ bool PhotoAlbum::WriteIndexLocked(const Entry* entries, int count, const uint8_t
     return true;
 }
 
-// Erases a flash range in 64 KB pieces, yielding between pieces so the UI and
-// Wi-Fi tasks still get CPU time during a defragmentation pass.
-static bool EraseChunked(const esp_partition_t* part, size_t flash_off, size_t len) {
-    constexpr size_t kChunk = 64 * 1024;
-    for (size_t done = 0; done < len; done += kChunk) {
-        const size_t n = (len - done < kChunk) ? (len - done) : kChunk;
-        if (esp_partition_erase_range(part, flash_off + done, n) != ESP_OK) {
-            return false;
-        }
-        vTaskDelay(1);
-    }
-    return true;
-}
-
-bool PhotoAlbum::CompactLocked() {
-    if (count_ == 0) {
-        uint8_t empty[kBitmapBytes];
-        memset(empty, 0, sizeof(empty));
-        return WriteIndexLocked(entries_, 0, empty);
-    }
-    int total_sectors = 0;
-    for (int i = 0; i < count_; ++i) {
-        total_sectors += SectorCount(entries_[i].size);
-    }
-    if (total_sectors > kTotalSectors) {
+bool PhotoAlbum::MigrateLegacyFlashLocked() {
+    if (blob_buf_ == nullptr) {
         return false;
     }
-    const size_t total_bytes = static_cast<size_t>(total_sectors) * kSectorSize;
-    uint8_t* tmp = static_cast<uint8_t*>(
-        heap_caps_malloc(total_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    if (tmp == nullptr) {
-        ESP_LOGE(TAG, "compact: no PSRAM for %u bytes", static_cast<unsigned>(total_bytes));
+    const esp_partition_t* part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, kAssetsLabel);
+    if (part == nullptr || part->size < kLegacyRegionOffset + kLegacyRegionSize) {
+        return false;
+    }
+    int c0 = 0;
+    int c1 = 0;
+    uint32_t s0 = 0;
+    uint32_t s1 = 0;
+    uint8_t bm[kLegacyBitmapBytes];
+    uint8_t bm_scratch[kLegacyBitmapBytes];
+    const bool ok0 = ReadLegacySlot(part, 0, blob_buf_, &c0, &s0, entries_, bm);
+    const bool ok1 = ReadLegacySlot(part, 1, blob_buf_, &c1, &s1, scratch_entries_, bm_scratch);
+    int legacy_count = 0;
+    if (ok1 && (!ok0 || s1 > s0)) {
+        memcpy(entries_, scratch_entries_, static_cast<size_t>(c1) * sizeof(Entry));
+        legacy_count = c1;
+    } else if (ok0) {
+        legacy_count = c0;
+    }
+    if (legacy_count <= 0) {
+        count_ = 0;
+        next_id_ = 1;
         return false;
     }
 
-    // Read every live blob into PSRAM first: the data area is erased before it
-    // is rewritten, so in-place shuffling would need sector games we don't want.
-    memset(s_compact_bitmap, 0, sizeof(s_compact_bitmap));
-    size_t pos = 0;
+    uint8_t* jpeg =
+        static_cast<uint8_t*>(heap_caps_malloc(kMaxJpegBytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (jpeg == nullptr) {
+        count_ = 0;
+        next_id_ = 1;
+        return false;
+    }
+    uint32_t nid = 1;
+    int migrated = 0;
     bool ok = true;
-    for (int i = 0; i < count_ && ok; ++i) {
-        const Entry& old = entries_[i];
-        if (esp_partition_read(partition_, kRegionOffset + kDataAreaOffset + old.offset,
-                               tmp + pos, old.size) != ESP_OK) {
+    for (int i = 0; i < legacy_count && ok; ++i) {
+        const Entry old = entries_[i];
+        if (old.size == 0 || old.size > kMaxJpegBytes) {
             ok = false;
             break;
         }
-        s_compact_entries[i] = old;
-        s_compact_entries[i].offset = static_cast<uint32_t>(pos);
-        const int n = SectorCount(old.size);
-        MarkRange(s_compact_bitmap, static_cast<int>(pos / kSectorSize), n, true);
-        pos += static_cast<size_t>(n) * kSectorSize;
-    }
-    const int64_t t0 = esp_timer_get_time();
-    if (ok) {
-        ok = EraseChunked(partition_, kRegionOffset + kDataAreaOffset, total_bytes);
-    }
-    for (int i = 0; i < count_ && ok; ++i) {
-        const Entry& e = s_compact_entries[i];
-        if (esp_partition_write(partition_, kRegionOffset + kDataAreaOffset + e.offset,
-                                tmp + e.offset, e.size) != ESP_OK) {
+        const size_t off = kLegacyRegionOffset + kLegacyDataAreaOffset + old.offset;
+        if (esp_partition_read(part, off, jpeg, old.size) != ESP_OK ||
+            Crc32(0, jpeg, old.size) != old.crc) {
             ok = false;
+            break;
         }
+        char path[64];
+        PhotoPath(nid, path, sizeof(path));
+        FILE* f = fopen(path, "wb");
+        bool w = (f != nullptr);
+        if (w) {
+            w = fwrite(jpeg, 1, old.size, f) == old.size;
+        }
+        if (w) {
+            w = fflush(f) == 0;
+        }
+        if (f != nullptr && fclose(f) != 0) {
+            w = false;
+        }
+        if (!w) {
+            remove(path);
+            ok = false;
+            break;
+        }
+        entries_[i] = old;
+        entries_[i].offset = nid;
+        entries_[i].flags = 0;
+        ++nid;
+        ++migrated;
     }
-    heap_caps_free(tmp);
+    heap_caps_free(jpeg);
 
-    if (ok) {
-        ok = WriteIndexLocked(s_compact_entries, count_, s_compact_bitmap);
-    }
-    if (!ok) {
-        // The data area no longer matches the old index. Drop to an empty index
-        // so the album falls back to the demo photos instead of decoding
-        // damaged blobs; the next upload starts from a clean slate.
-        ESP_LOGE(TAG, "compact failed; resetting library index");
-        uint8_t empty[kBitmapBytes];
-        memset(empty, 0, sizeof(empty));
-        if (WriteIndexLocked(entries_, 0, empty)) {
-            count_ = 0;
-            memset(bitmap_, 0, sizeof(bitmap_));
-            revision_ = revision_ + 1;
+    auto cleanup_partial = [&nid]() {
+        for (uint32_t id = 1; id < nid; ++id) {
+            char path[64];
+            PhotoPath(id, path, sizeof(path));
+            remove(path);
         }
+    };
+
+    if (!ok || migrated != legacy_count) {
+        cleanup_partial();
+        count_ = 0;
+        next_id_ = 1;
+        ESP_LOGW(TAG, "legacy flash album migration failed; starting empty");
         return false;
     }
-    memcpy(entries_, s_compact_entries, static_cast<size_t>(count_) * sizeof(Entry));
-    memcpy(bitmap_, s_compact_bitmap, kBitmapBytes);
-    ESP_LOGI(TAG, "compacted %d photo(s) into %u bytes in %lld ms", count_,
-             static_cast<unsigned>(total_bytes),
-             static_cast<long long>((esp_timer_get_time() - t0) / 1000));
+    active_slot_ = -1;
+    seq_ = 0;
+    if (!WriteIndexLocked(entries_, legacy_count, nid)) {
+        cleanup_partial();
+        count_ = 0;
+        next_id_ = 1;
+        return false;
+    }
+    count_ = legacy_count;
+    next_id_ = nid;
+    revision_ = revision_ + 1;
+    ESP_LOGI(TAG, "migrated %d legacy flash photo(s) to %s", migrated, kAlbumDir);
     return true;
 }
 
 void PhotoAlbum::Refresh() {
     Lock();
-    if (store_ok_) {
-        if (!LoadIndexLocked()) {
-            count_ = 0;
-            memset(bitmap_, 0, sizeof(bitmap_));
-        }
+    if (!store_ok_) {
+        store_ok_ = InitStoreLocked();
+    } else if (!LoadIndexLocked()) {
+        count_ = 0;
     }
     Unlock();
 }
@@ -725,9 +860,17 @@ bool PhotoAlbum::ReadEntryLocked(int index, uint8_t* dst, size_t cap, size_t* ou
     if (cap < e.size) {
         return false;
     }
-    const size_t flash_off = kRegionOffset + kDataAreaOffset + e.offset;
-    if (esp_partition_read(partition_, flash_off, dst, e.size) != ESP_OK) {
-        ESP_LOGW(TAG, "flash read failed: %s", e.name);
+    char path[64];
+    PhotoPath(e.offset, path, sizeof(path));
+    FILE* f = fopen(path, "rb");
+    if (f == nullptr) {
+        ESP_LOGW(TAG, "photo open failed: %s", e.name);
+        return false;
+    }
+    const bool rd = fread(dst, 1, e.size, f) == e.size;
+    fclose(f);
+    if (!rd) {
+        ESP_LOGW(TAG, "photo read failed: %s", e.name);
         return false;
     }
     if (Crc32(0, dst, e.size) != e.crc) {
@@ -771,13 +914,19 @@ bool PhotoAlbum::Render(int index, uint8_t* dst) const {
     } else if (index >= 0 && index < count_) {
         const Entry& e = entries_[index];
         snprintf(label, sizeof(label), "%s", e.name);
-        file_buf = static_cast<uint8_t*>(heap_caps_malloc(e.size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        file_buf =
+            static_cast<uint8_t*>(heap_caps_malloc(e.size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
         if (file_buf == nullptr) {
             ESP_LOGW(TAG, "no PSRAM for %u-byte photo", static_cast<unsigned>(e.size));
         } else {
-            const size_t flash_off = kRegionOffset + kDataAreaOffset + e.offset;
-            if (esp_partition_read(partition_, flash_off, file_buf, e.size) == ESP_OK &&
-                Crc32(0, file_buf, e.size) == e.crc) {
+            char path[64];
+            PhotoPath(e.offset, path, sizeof(path));
+            FILE* f = fopen(path, "rb");
+            bool rd = (f != nullptr) && fread(file_buf, 1, e.size, f) == e.size;
+            if (f != nullptr) {
+                fclose(f);
+            }
+            if (rd && Crc32(0, file_buf, e.size) == e.crc) {
                 data = file_buf;
                 len = e.size;
                 ok = true;
@@ -795,7 +944,6 @@ bool PhotoAlbum::Render(int index, uint8_t* dst) const {
         return false;
     }
 
-    const int64_t t0 = esp_timer_get_time();
     uint8_t* out = nullptr;
     size_t out_len = 0;
     size_t w = 0;
@@ -828,9 +976,8 @@ bool PhotoAlbum::Render(int index, uint8_t* dst) const {
     }
     heap_caps_free(out);
 
-    ESP_LOGI(TAG, "show %d/%d %s (%ux%u -> %dx%d) in %lld ms", index + 1, total, label,
-             static_cast<unsigned>(w), static_cast<unsigned>(h), static_cast<unsigned>(w),
-             static_cast<unsigned>(h), static_cast<long long>((esp_timer_get_time() - t0) / 1000));
+    ESP_LOGI(TAG, "show %d/%d %s (%ux%u)", index + 1, total, label, static_cast<unsigned>(w),
+             static_cast<unsigned>(h));
     return true;
 }
 
@@ -842,12 +989,15 @@ int PhotoAlbum::Add(const uint8_t* jpeg, size_t len, const char* name) {
         ESP_LOGW(TAG, "rejecting non-JPEG upload (%u bytes)", static_cast<unsigned>(len));
         return -1;
     }
-    const int need = SectorCount(len);
 
     Lock();
     if (!store_ok_) {
-        Unlock();
-        return -1;
+        // Card inserted after boot: try once to bring the store up now.
+        store_ok_ = InitStoreLocked();
+        if (!store_ok_) {
+            Unlock();
+            return -1;
+        }
     }
     if (count_ >= kMaxPhotos) {
         ESP_LOGW(TAG, "library full (%d photos)", kMaxPhotos);
@@ -855,38 +1005,31 @@ int PhotoAlbum::Add(const uint8_t* jpeg, size_t len, const char* name) {
         return -1;
     }
 
-    int start = FindFreeRun(bitmap_, need);
-    if (start < 0) {
-        // Only heavily fragmented libraries get here: pack live photos to the
-        // front once, then the tail is one big free run again.
-        if (!CompactLocked()) {
-            Unlock();
-            return -1;
-        }
-        start = FindFreeRun(bitmap_, need);
-        if (start < 0) {
-            ESP_LOGW(TAG, "no room for a %u-byte photo (%d sectors)", static_cast<unsigned>(len),
-                     need);
-            Unlock();
-            return -1;
-        }
+    const uint32_t id = next_id_;
+    char path[64];
+    PhotoPath(id, path, sizeof(path));
+    FILE* f = fopen(path, "wb");
+    bool w = (f != nullptr);
+    if (w) {
+        w = fwrite(jpeg, 1, len, f) == len;
     }
-
-    const uint32_t offset = static_cast<uint32_t>(start) * kSectorSize;
-    const size_t flash_off = kRegionOffset + kDataAreaOffset + offset;
-    esp_err_t err = esp_partition_erase_range(partition_, flash_off,
-                                              static_cast<size_t>(need) * kSectorSize);
-    if (err == ESP_OK) {
-        err = esp_partition_write(partition_, flash_off, jpeg, len);
+    if (w) {
+        w = fflush(f) == 0;
     }
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "photo write failed: %s", esp_err_to_name(err));
+    if (f != nullptr && fclose(f) != 0) {
+        w = false;
+    }
+    if (!w) {
+        ESP_LOGE(TAG, "photo write failed: %s", path);
+        if (f != nullptr) {
+            remove(path);
+        }
         Unlock();
         return -1;
     }
 
     Entry e = {};
-    e.offset = offset;
+    e.offset = id;
     e.size = static_cast<uint32_t>(len);
     e.crc = Crc32(0, jpeg, len);
     e.flags = 0;
@@ -895,23 +1038,21 @@ int PhotoAlbum::Add(const uint8_t* jpeg, size_t len, const char* name) {
     snprintf(label, sizeof(label), "%s", e.name);
 
     entries_[count_] = e;
-    uint8_t new_bm[kBitmapBytes];
-    memcpy(new_bm, bitmap_, kBitmapBytes);
-    MarkRange(new_bm, start, need, true);
-    if (!WriteIndexLocked(entries_, count_ + 1, new_bm)) {
+    if (!WriteIndexLocked(entries_, count_ + 1, id + 1)) {
         entries_[count_] = Entry{};
+        remove(path);
         Unlock();
         return -1;
     }
-    memcpy(bitmap_, new_bm, kBitmapBytes);
+    next_id_ = id + 1;
     count_ += 1;
     revision_ = revision_ + 1;
     const int pos = count_ - 1;
-    const int used = CountUsedSectors(bitmap_);
     Unlock();
 
-    ESP_LOGI(TAG, "added photo %d/%d: %s (%u bytes, %d sector(s) at %d, %d/%d used)", pos + 1,
-             kMaxPhotos, label, static_cast<unsigned>(len), need, start, used, kTotalSectors);
+    SdStorage::GetInstance().RefreshSpace();
+    ESP_LOGI(TAG, "added photo %d/%d: %s (%u bytes, id=%lu)", pos + 1, kMaxPhotos, label,
+             static_cast<unsigned>(len), static_cast<unsigned long>(id));
     return pos;
 }
 
@@ -922,33 +1063,32 @@ bool PhotoAlbum::Remove(int index) {
         return false;
     }
     const Entry removed = entries_[index];
-    const int start = static_cast<int>(removed.offset / kSectorSize);
-    const int n = SectorCount(removed.size);
-    uint8_t new_bm[kBitmapBytes];
-    memcpy(new_bm, bitmap_, kBitmapBytes);
-    MarkRange(new_bm, start, n, false);
-
-    memcpy(s_entries_scratch, entries_, static_cast<size_t>(count_) * sizeof(Entry));
+    char label[sizeof(removed.name)];
+    snprintf(label, sizeof(label), "%s", removed.name);
+    memcpy(scratch_entries_, entries_, static_cast<size_t>(count_) * sizeof(Entry));
     for (int i = index; i + 1 < count_; ++i) {
         entries_[i] = entries_[i + 1];
     }
-    if (!WriteIndexLocked(entries_, count_ - 1, new_bm)) {
-        // The previous index sector is still intact on flash; restore RAM.
-        memcpy(entries_, s_entries_scratch, static_cast<size_t>(count_) * sizeof(Entry));
+    if (!WriteIndexLocked(entries_, count_ - 1, next_id_)) {
+        // The previous index file is still intact; restore RAM.
+        memcpy(entries_, scratch_entries_, static_cast<size_t>(count_) * sizeof(Entry));
         Unlock();
         return false;
     }
     entries_[count_ - 1] = Entry{};
-    memcpy(bitmap_, new_bm, kBitmapBytes);
     count_ -= 1;
     revision_ = revision_ + 1;
     const int remaining = count_;
-    const int used = CountUsedSectors(bitmap_);
-    char label[sizeof(removed.name)];
-    snprintf(label, sizeof(label), "%s", removed.name);
     Unlock();
-    ESP_LOGI(TAG, "removed photo %s, %d left, %d/%d sectors used", label, remaining, used,
-             kTotalSectors);
+
+    // Delete the blob only after the index stopped referencing it.
+    char path[64];
+    PhotoPath(removed.offset, path, sizeof(path));
+    if (remove(path) != 0) {
+        ESP_LOGW(TAG, "could not delete %s", path);
+    }
+    SdStorage::GetInstance().RefreshSpace();
+    ESP_LOGI(TAG, "removed photo %s, %d left", label, remaining);
     return true;
 }
 
@@ -968,7 +1108,7 @@ bool PhotoAlbum::Move(int from, int to) {
         Unlock();
         return true;
     }
-    memcpy(s_entries_scratch, entries_, static_cast<size_t>(count_) * sizeof(Entry));
+    memcpy(scratch_entries_, entries_, static_cast<size_t>(count_) * sizeof(Entry));
     const Entry moved = entries_[from];
     if (from < to) {
         for (int i = from; i < to; ++i) {
@@ -980,8 +1120,8 @@ bool PhotoAlbum::Move(int from, int to) {
         }
     }
     entries_[to] = moved;
-    if (!WriteIndexLocked(entries_, count_, bitmap_)) {
-        memcpy(entries_, s_entries_scratch, static_cast<size_t>(count_) * sizeof(Entry));
+    if (!WriteIndexLocked(entries_, count_, next_id_)) {
+        memcpy(entries_, scratch_entries_, static_cast<size_t>(count_) * sizeof(Entry));
         Unlock();
         return false;
     }
