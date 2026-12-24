@@ -859,7 +859,9 @@ void HomeUI::BuildDesk() {
     launcher_screen_ = CreateScreen();
     lv_obj_set_style_bg_color(launcher_screen_, lv_color_hex(kClockBg), 0);
 
-    // Top bar: live time (left), little water droplet pill (middle), date (right).
+    // Top bar: live time on the left, date right next to it, and the small
+    // round water shortcut tucked into the far-right corner. Nothing floats
+    // between the time and the date any more.
     launcher_time_ = lv_label_create(launcher_screen_);
     lv_label_set_text(launcher_time_, "--:--");
     lv_obj_set_style_text_font(launcher_time_, &lv_font_montserrat_14, 0);
@@ -867,20 +869,27 @@ void HomeUI::BuildDesk() {
     lv_obj_set_pos(launcher_time_, 16, 5);
     lv_obj_remove_flag(launcher_time_, LV_OBJ_FLAG_CLICKABLE);
 
-    desk_water_ = MakeRimBox(launcher_screen_, 74, 3, 26, 22, 11, kClockPillBg,
-                             kClockPillRim);
-    MakeCenteredLabel(desk_water_, MATERIAL_SYMBOLS_ARROW_DOWNWARD,
-                      &font_material_symbols_20_4, kClockAccent);
-    RegisterHotspot(desk_water_, kActOpenWater, Page::kLauncher, 0, 8, 6);
-
     launcher_date_ = lv_label_create(launcher_screen_);
     lv_label_set_text(launcher_date_, "---");
     lv_obj_set_style_text_font(launcher_date_, &rec_ui_14, 0);
     lv_obj_set_style_text_color(launcher_date_, lv_color_hex(kClockDateColor), 0);
-    lv_obj_set_width(launcher_date_, 118);
-    lv_obj_set_style_text_align(launcher_date_, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_pos(launcher_date_, 108, 3);
+    lv_obj_set_width(launcher_date_, 130);
+    lv_obj_set_style_text_align(launcher_date_, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_pos(launcher_date_, 62, 3);
     lv_obj_remove_flag(launcher_date_, LV_OBJ_FLAG_CLICKABLE);
+
+    desk_water_ = MakeRimBox(launcher_screen_, 200, 3, 24, 24, 12, kClockPillBg,
+                             kClockPillRim);
+    MakeCenteredLabel(desk_water_, "水", &rec_ui_14, kClockAccent);
+    RegisterHotspot(desk_water_, kActOpenWater, Page::kLauncher, 0, 8, 4);
+
+    // Conversation status capsule: takes the water shortcut's spot in the top
+    // bar while the voice assistant runs on the desk (在听 / 在想 / 在说).
+    desk_ai_pill_ = MakeRimBox(launcher_screen_, 176, 3, 48, 24, 12, kClockPillBg,
+                               kClockPillRim);
+    desk_ai_pill_label_ = MakeCenteredLabel(desk_ai_pill_, "在听", &rec_ui_14,
+                                            kClockAccent);
+    lv_obj_add_flag(desk_ai_pill_, LV_OBJ_FLAG_HIDDEN);
 
     // Stage (eyes channel) + the one-line bubble under it.
     stage_ = new StageManager();
@@ -1102,10 +1111,12 @@ void HomeUI::ShowLauncherLocked() {
         UpdateDeskClock();
         UpdateDeskStageStatus();
     }
-    // Coming back from the full-screen eyes page: greet in the bubble.
-    if (prev_page == Page::kAi && stage_ != nullptr) {
+    // Coming back from the full-screen eyes page: greet in the bubble. (Not
+    // while a desk AI conversation is taking over the bubble.)
+    if (!desk_ai_ && prev_page == Page::kAi && stage_ != nullptr) {
         stage_->Emit(StageManager::kPriNormal, "聊完啦，随时叫我～", 2400, "happy");
     }
+    UpdateDeskAiChromeLocked();
 }
 
 // ---- Desk dock micro-interactions ------------------------------------------
@@ -1187,16 +1198,130 @@ void HomeUI::UpdateDeskClock() {
     }
 }
 
+// Desk AI chat mode (B layout): a voice conversation no longer swaps to the
+// full-screen eyes page. The desk stays up, the stage eyes follow the
+// conversation and the dialogue text lands in the bubble under the stage.
 void HomeUI::ShowAiLocked() {
-    LeaveAlbumIfNeededLocked();
-    active_page_ = Page::kAi;
-    // Entering the pet screen starts a fresh tap combo and drag state.
-    ai_tap_count_ = 0;
-    ai_last_tap_us_ = 0;
-    ai_dragging_ = false;
-    if (ai_screen_ != nullptr) {
-        lv_screen_load(ai_screen_);
+    if (desk_ai_ && active_page_ == Page::kLauncher) {
+        return;  // already on the desk in AI mode
     }
+    desk_ai_ = true;
+    if (active_page_ != Page::kLauncher) {
+        // Any app page gives way to the desk so the stage can answer.
+        ShowLauncherLocked();
+    }
+    if (stage_ != nullptr) {
+        stage_->SetAiMode(true);
+    }
+    UpdateDeskAiChromeLocked();
+}
+
+void HomeUI::EndAi() {
+    if (display_ == nullptr) {
+        return;
+    }
+    DisplayLockGuard lock(display_);
+    if (!lock || !desk_ai_) {
+        return;
+    }
+    desk_ai_ = false;
+    ai_phase_ = AiPhase::kListening;
+    if (active_page_ != Page::kLauncher) {
+        ShowLauncherLocked();
+    }
+    if (stage_ != nullptr) {
+        stage_->SetAiMode(false);
+        stage_->Emit(StageManager::kPriNormal, "聊完啦，随时叫我～", 2400, "happy");
+    }
+    UpdateDeskAiChromeLocked();
+}
+
+void HomeUI::ApplyAiPhaseLocked(AiPhase phase) {
+    ai_phase_ = phase;
+    if (desk_ai_pill_label_ == nullptr) {
+        return;
+    }
+    const char* text = "在听";
+    switch (phase) {
+        case AiPhase::kThinking:
+            text = "在想";
+            break;
+        case AiPhase::kSpeaking:
+            text = "在说";
+            break;
+        case AiPhase::kListening:
+        default:
+            break;
+    }
+    if (strcmp(lv_label_get_text(desk_ai_pill_label_), text) != 0) {
+        lv_label_set_text(desk_ai_pill_label_, text);
+    }
+}
+
+void HomeUI::SetAiPhase(AiPhase phase) {
+    if (display_ == nullptr) {
+        return;
+    }
+    DisplayLockGuard lock(display_);
+    if (!lock) {
+        return;
+    }
+    ApplyAiPhaseLocked(phase);
+}
+
+// While a conversation runs on the desk the top bar shows the status capsule
+// instead of the water shortcut; idle restores the water shortcut.
+void HomeUI::UpdateDeskAiChromeLocked() {
+    if (desk_water_ != nullptr) {
+        if (desk_ai_) {
+            lv_obj_add_flag(desk_water_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(desk_water_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (desk_ai_pill_ != nullptr) {
+        if (desk_ai_) {
+            lv_obj_remove_flag(desk_ai_pill_, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(desk_ai_pill_, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (desk_ai_) {
+        ApplyAiPhaseLocked(ai_phase_);
+    }
+}
+
+void HomeUI::OnAiChatMessage(const char* role, const char* content) {
+    if (display_ == nullptr) {
+        return;  // called before Init()
+    }
+    DisplayLockGuard lock(display_);
+    if (!lock || !desk_ai_ || stage_ == nullptr) {
+        return;
+    }
+    if (content == nullptr) {
+        content = "";
+    }
+    if (content[0] != '\0' && active_page_ != Page::kLauncher) {
+        ShowLauncherLocked();  // keep the dialogue visible on the desk
+    }
+    stage_->AiMessage(role, content);
+    // The recognizer has delivered the user's words: the assistant is now
+    // waiting for / generating its answer ("在想") until TTS starts ("在说").
+    if (role != nullptr && strcmp(role, "user") == 0 && content[0] != '\0') {
+        ApplyAiPhaseLocked(AiPhase::kThinking);
+    }
+}
+
+void HomeUI::OnAiEmotion(const char* emotion) {
+    if (display_ == nullptr || emotion == nullptr) {
+        return;
+    }
+    DisplayLockGuard lock(display_);
+    if (!lock || !desk_ai_ || stage_ == nullptr) {
+        return;
+    }
+    stage_->AiEmotion(emotion);
 }
 
 void HomeUI::ShowClockLocked() {

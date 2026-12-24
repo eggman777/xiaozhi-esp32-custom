@@ -1,5 +1,6 @@
 #include "stage_manager.h"
 
+#include <cstdio>
 #include <cstring>
 
 // rec_ui_14: 14px Chinese font with the common-hanzi set (see CMakeLists.txt).
@@ -31,6 +32,50 @@ constexpr uint32_t kDefaultEventMs = 2600;
 constexpr uint32_t kEventMoodMs = 1400;     // eye reaction on an event
 constexpr uint32_t kPokeLineMs = 1600;
 constexpr uint32_t kIdleRotateMs = 9000;    // one idle line every 9 s
+
+// Desk AI chat mode: the bubble becomes a fixed-width strip as wide as the
+// stage, so long replies scroll like the full-screen subtitle instead of
+// pushing the pill past the screen edge. The lighter ink tells the user's own
+// words apart from the assistant's reply.
+constexpr int kAiBubbleW = 216;
+constexpr int kAiBubbleH = 24;
+// Text margins inside the pill while scrolling (border 1px + 9px breathing).
+constexpr int kAiSideMargin = 10;
+// Space between the two copies of the loop text, and the ticker timing.
+constexpr int kAiScrollSpeed = 36;       // px per second
+constexpr uint32_t kAiScrollStartMs = 900;
+constexpr uint32_t kAiScrollLoopGapMs = 700;
+const char* const kAiLoopGap = "        ";  // 8 spaces between the loop copies
+constexpr uint32_t kAiUserInk = 0x8A5F48;
+const char* const kAiListeningHint = "在听，你说～";
+
+// UTF-8 safe copy: if the text does not fit, cut on a character boundary so a
+// half hanzi never reaches the label.
+void CopyUtf8(char* dst, size_t cap, const char* src) {
+    if (dst == nullptr || cap == 0) {
+        return;
+    }
+    if (src == nullptr) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t n = strlen(src);
+    if (n >= cap) {
+        n = cap - 1;
+        while (n > 0 && (static_cast<unsigned char>(src[n]) & 0xC0) == 0x80) {
+            --n;
+        }
+    }
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+// Single-line text width in the bubble font (same measurement the label uses).
+int MeasureTextW(const char* text) {
+    lv_point_t size;
+    lv_text_get_size(&size, text, &rec_ui_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return size.x;
+}
 
 // Idle lines (character voice, kept <= 10 hanzi so the pill stays compact).
 // Every glyph is part of the rec_ui_14 subset.
@@ -124,9 +169,12 @@ void StageManager::ApplyBubble(const char* text) {
     if (strcmp(shown_, text) == 0) {
         return;
     }
-    strncpy(shown_, text, sizeof(shown_) - 1);
-    shown_[sizeof(shown_) - 1] = '\0';
-    lv_label_set_text(bubble_label_, shown_);
+    CopyUtf8(shown_, sizeof(shown_), text);
+    if (ai_mode_) {
+        LayoutAiBubble();
+    } else {
+        lv_label_set_text(bubble_label_, shown_);
+    }
     if (bubble_box_ == nullptr) {
         return;
     }
@@ -180,9 +228,16 @@ void StageManager::Emit(uint8_t priority, const char* text, uint32_t duration_ms
     Pending ev;
     ev.priority = priority;
     ev.duration_ms = (duration_ms == 0) ? kDefaultEventMs : duration_ms;
-    strncpy(ev.text, text, kTextMax - 1);
+    CopyUtf8(ev.text, sizeof(ev.text), text);
     if (mood != nullptr) {
         strncpy(ev.mood, mood, sizeof(ev.mood) - 1);
+    }
+
+    // During a voice conversation the bubble belongs to the dialogue: hold app
+    // events until the assistant leaves the stage, then they play in order.
+    if (ai_mode_) {
+        Enqueue(ev);
+        return;
     }
 
     // While an app page covers the desk, hold the line until the desk returns
@@ -212,7 +267,7 @@ void StageManager::SetStatusLine(const char* text) {
     }
     strncpy(status_line_, text, sizeof(status_line_) - 1);
     status_line_[sizeof(status_line_) - 1] = '\0';
-    if (stage_ == nullptr) {
+    if (stage_ == nullptr || ai_mode_) {
         return;
     }
     if (lv_obj_get_screen(stage_) != lv_screen_active()) {
@@ -232,7 +287,7 @@ void StageManager::SetStatusLine(const char* text) {
 }
 
 void StageManager::Tick() {
-    if (stage_ == nullptr) {
+    if (stage_ == nullptr || ai_mode_) {
         return;
     }
     // Hidden desk (an app page is showing): freeze the bubble, so queued
@@ -288,7 +343,7 @@ void StageManager::OnTick(lv_timer_t* timer) {
 }
 
 void StageManager::Poke() {
-    if (stage_ == nullptr) {
+    if (stage_ == nullptr || ai_mode_) {
         return;
     }
     const uint32_t now = lv_tick_get();
@@ -308,4 +363,148 @@ void StageManager::Poke() {
     }
     eyes_.React(mood, kPokeReactMs);
     Emit(kPriNormal, line, kPokeLineMs);
+}
+
+void StageManager::StopAiScroll() {
+    if (bubble_label_ != nullptr) {
+        lv_anim_delete(bubble_label_, OnAiScroll);
+    }
+}
+
+// Only horizontal offset is animated: the label never moves vertically, and
+// the pill clips whatever leaves its bounds. Long lines are drawn twice with
+// a gap; once copy 2 reaches the start position the loop restarts seamlessly.
+void StageManager::OnAiScroll(void* var, int32_t value) {
+    lv_obj_set_x(static_cast<lv_obj_t*>(var), value);
+}
+
+void StageManager::LayoutAiBubble() {
+    if (bubble_box_ == nullptr || bubble_label_ == nullptr) {
+        return;
+    }
+    StopAiScroll();
+    if (!ai_mode_) {
+        return;
+    }
+
+    // Flatten line breaks: the strip is strictly one text line high.
+    char single[kTextMax];
+    CopyUtf8(single, sizeof(single), shown_);
+    for (char* p = single; *p != '\0'; ++p) {
+        if (*p == '\n' || *p == '\r') {
+            *p = ' ';
+        }
+    }
+
+    const int inner_w = kAiBubbleW - 2;   // 1px border on each side
+    const int inner_h = kAiBubbleH - 2;
+    const int line_h = lv_font_get_line_height(&rec_ui_14);
+    const int y = (inner_h > line_h) ? (inner_h - line_h) / 2 : 0;
+    const int text_w = MeasureTextW(single);
+    const int usable = inner_w - 2 * kAiSideMargin;
+
+    lv_obj_set_style_text_align(bubble_label_, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_width(bubble_label_, LV_SIZE_CONTENT);
+
+    if (text_w <= usable) {
+        lv_label_set_text(bubble_label_, single);
+        lv_obj_set_pos(bubble_label_, (inner_w - text_w) / 2, y);
+        return;
+    }
+
+    char loop_text[2 * kTextMax + 16];
+    snprintf(loop_text, sizeof(loop_text), "%s%s%s", single, kAiLoopGap, single);
+    const int gap_w = MeasureTextW(kAiLoopGap);
+    lv_label_set_text(bubble_label_, loop_text);
+    lv_obj_set_pos(bubble_label_, kAiSideMargin, y);
+
+    const int travel = text_w + gap_w;
+    lv_anim_init(&ai_scroll_);
+    lv_anim_set_var(&ai_scroll_, bubble_label_);
+    lv_anim_set_exec_cb(&ai_scroll_, OnAiScroll);
+    lv_anim_set_values(&ai_scroll_, kAiSideMargin, kAiSideMargin - travel);
+    lv_anim_set_duration(&ai_scroll_, static_cast<uint32_t>(travel * 1000 / kAiScrollSpeed));
+    lv_anim_set_delay(&ai_scroll_, kAiScrollStartMs);
+    lv_anim_set_repeat_count(&ai_scroll_, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_repeat_delay(&ai_scroll_, kAiScrollLoopGapMs);
+    lv_anim_start(&ai_scroll_);
+}
+
+void StageManager::ApplyAiBubbleStyle(bool on) {
+    if (bubble_box_ == nullptr || bubble_label_ == nullptr) {
+        return;
+    }
+    StopAiScroll();
+    if (on) {
+        // Fixed 216x24 strip. No flex layout: the label is positioned by hand
+        // so only the horizontal offset is ever touched (LVGL's own label
+        // scroll also has a vertical branch that pushed long text out of the
+        // pill). Anything wider than the pill is clipped by its bounds.
+        lv_obj_set_width(bubble_box_, kAiBubbleW);
+        lv_obj_set_height(bubble_box_, kAiBubbleH);
+        lv_obj_set_style_pad_left(bubble_box_, 0, 0);
+        lv_obj_set_style_pad_right(bubble_box_, 0, 0);
+        lv_obj_set_style_clip_corner(bubble_box_, true, 0);
+        lv_obj_set_layout(bubble_box_, LV_LAYOUT_NONE);
+        lv_label_set_long_mode(bubble_label_, LV_LABEL_LONG_CLIP);
+        lv_obj_set_width(bubble_label_, LV_SIZE_CONTENT);
+        lv_obj_remove_flag(bubble_box_, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    } else {
+        // Restore the compact auto-width pill (flex centred).
+        lv_obj_set_width(bubble_box_, LV_SIZE_CONTENT);
+        lv_obj_set_height(bubble_box_, 24);
+        lv_obj_set_style_pad_left(bubble_box_, 12, 0);
+        lv_obj_set_style_pad_right(bubble_box_, 12, 0);
+        lv_obj_set_style_clip_corner(bubble_box_, false, 0);
+        lv_obj_set_flex_flow(bubble_box_, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(bubble_box_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                              LV_FLEX_ALIGN_CENTER);
+        lv_label_set_long_mode(bubble_label_, LV_LABEL_LONG_WRAP);
+        lv_obj_set_width(bubble_label_, LV_SIZE_CONTENT);
+        lv_obj_set_style_text_color(bubble_label_, lv_color_hex(kBubbleInk), 0);
+        lv_label_set_text(bubble_label_, shown_);
+        lv_obj_set_x(bubble_label_, 0);
+        lv_obj_set_y(bubble_label_, 0);
+    }
+}
+
+void StageManager::SetAiMode(bool on) {
+    if (stage_ == nullptr || ai_mode_ == on) {
+        return;
+    }
+    ai_mode_ = on;
+    if (on) {
+        // The dialogue owns the stage: drop a pending app line and freeze the
+        // idle rotation / status line until the conversation ends.
+        event_active_ = false;
+        queue_count_ = 0;
+        ApplyAiBubbleStyle(true);
+        ApplyBubble(kAiListeningHint);
+    } else {
+        event_active_ = false;
+        idle_last_ms_ = lv_tick_get();
+        ApplyAiBubbleStyle(false);
+    }
+}
+
+void StageManager::AiMessage(const char* role, const char* text) {
+    if (!ai_mode_ || bubble_label_ == nullptr) {
+        return;
+    }
+    if (text == nullptr || text[0] == '\0') {
+        lv_obj_set_style_text_color(bubble_label_, lv_color_hex(kBubbleInk), 0);
+        ApplyBubble(kAiListeningHint);
+        return;
+    }
+    const bool from_user = (role != nullptr && strcmp(role, "user") == 0);
+    lv_obj_set_style_text_color(bubble_label_,
+                                lv_color_hex(from_user ? kAiUserInk : kBubbleInk), 0);
+    ApplyBubble(text);
+}
+
+void StageManager::AiEmotion(const char* emotion) {
+    if (!ai_mode_ || emotion == nullptr) {
+        return;
+    }
+    eyes_.SetEmotion(emotion);
 }

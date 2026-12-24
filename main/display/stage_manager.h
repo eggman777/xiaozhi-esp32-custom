@@ -57,10 +57,24 @@ public:
     // matching reply in the bubble.
     void Poke();
 
+    // ---- desk AI chat mode (voice assistant runs on the desk stage) ----
+    // While on: the bubble becomes a fixed-width strip under the stage (one
+    // line, long sentences scroll), the idle rotation / status line / queued
+    // app events are frozen, and the eyes follow the conversation emotion.
+    void SetAiMode(bool on);
+    bool IsAiMode() const { return ai_mode_; }
+    // Shows one dialogue line: role "user" is tinted lighter, "assistant" /
+    // anything else uses the normal ink. An empty text resets the strip to
+    // the listening hint (used when a new turn starts).
+    void AiMessage(const char* role, const char* text);
+    // Conversation emotion forwarded to the eyes ("neutral" -> idle,
+    // "listening" / "speaking" / "happy" / "angry" ... as EyeFace names).
+    void AiEmotion(const char* emotion);
+
     lv_obj_t* root() const { return stage_; }
 
 private:
-    static constexpr int kTextMax = 48;
+    static constexpr int kTextMax = 128;
     static constexpr int kQueueMax = 4;
 
     struct Pending {
@@ -75,12 +89,17 @@ private:
     void StartEvent(const Pending& ev, uint32_t now);
     void Enqueue(const Pending& ev);
     void ApplyBubble(const char* text);
+    void ApplyAiBubbleStyle(bool on);
+    void LayoutAiBubble();
+    void StopAiScroll();
+    static void OnAiScroll(void* var, int32_t value);
 
     lv_obj_t* stage_ = nullptr;
     EyeFace eyes_;
     lv_obj_t* bubble_box_ = nullptr;
     lv_obj_t* bubble_label_ = nullptr;
     lv_timer_t* timer_ = nullptr;
+    lv_anim_t ai_scroll_;
 
     // Tap combo state for Poke().
     uint32_t tap_count_ = 0;
@@ -96,6 +115,7 @@ private:
     int queue_count_ = 0;
     int idle_idx_ = 0;
     uint32_t idle_last_ms_ = 0;
+    bool ai_mode_ = false;
 };
 
 #endif  // STAGE_MANAGER_H

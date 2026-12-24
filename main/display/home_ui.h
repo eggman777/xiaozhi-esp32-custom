@@ -50,8 +50,24 @@ public:
     // should bring up the full-screen eyes/chat page.
     bool IsDeskActive() const { return active_page_ == Page::kLauncher; }
 
-    // True while the AI chat page (eyes) is showing.
-    bool IsAiActive() const { return active_page_ == Page::kAi; }
+    // True while a voice conversation is running on the desk (the stage acts
+    // as the assistant: eyes + dialogue strip in the bubble). Replaces the old
+    // full-screen eyes page for voice sessions (desk AI chat mode, B layout).
+    bool IsAiActive() const { return desk_ai_; }
+
+    // Voice conversation entries, called from the display layer:
+    //  - OnAiChatMessage: one dialogue line ("user"/"assistant"/"system").
+    //  - OnAiEmotion: conversation mood forwarded to the stage eyes.
+    //  - EndAi: conversation over -> leave AI mode, greet and resume the desk.
+    // All are no-ops unless the desk AI mode is active (or being entered).
+    void OnAiChatMessage(const char* role, const char* content);
+    void OnAiEmotion(const char* emotion);
+    void EndAi();
+
+    // Top-bar status capsule shown while a desk conversation is running (it
+    // replaces the water shortcut): 在听 / 在想 / 在说.
+    enum class AiPhase : uint8_t { kListening, kThinking, kSpeaking };
+    void SetAiPhase(AiPhase phase);
 
     // True while a pomodoro countdown is actively running. Application uses
     // this to keep the device awake (no screen dim / power off) during a session.
@@ -140,6 +156,8 @@ private:
     static void OnDeskOpenTimer(lv_timer_t* timer);
     bool DeskHitStage(int x, int y) const;
     void ShowAiLocked();
+    void ApplyAiPhaseLocked(AiPhase phase);
+    void UpdateDeskAiChromeLocked();
     void ShowClockLocked();
     void ShowPomodoroLocked();
     void ShowPomoSettingsLocked();
@@ -479,6 +497,8 @@ private:
     DockKey dock_keys_[kDockKeyCount];
     StageManager* stage_ = nullptr;
     lv_obj_t* desk_water_ = nullptr;   // droplet pill in the top bar -> water page
+    lv_obj_t* desk_ai_pill_ = nullptr;        // conversation status capsule (top bar)
+    lv_obj_t* desk_ai_pill_label_ = nullptr;
     int dock_pressed_key_ = -1;        // -1 when no key is held down
     bool stage_pressed_ = false;       // finger went down on the stage box
     lv_timer_t* desk_open_timer_ = nullptr;  // delays page switch for the bounce
@@ -545,6 +565,8 @@ private:
     int water_oy_ = 0;
 
     Page active_page_ = Page::kLauncher;
+    bool desk_ai_ = false;              // voice conversation runs on the desk stage
+    AiPhase ai_phase_ = AiPhase::kListening;
     Hotspot hotspots_[kMaxHotspots];
     int hotspot_count_ = 0;
     int touch_down_x_ = 0;

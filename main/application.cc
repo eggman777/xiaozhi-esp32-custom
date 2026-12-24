@@ -1239,12 +1239,9 @@ void Application::HandleStateChangedEvent() {
             }
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(!HomeUI::GetInstance().IsRecorderActive());
-            // A chat session opened from the desk (or any app page) hands the
-            // screen to the full eyes page; once the conversation is over and
-            // nothing else holds the display, return to the desk stage.
-            if (HomeUI::GetInstance().IsAiActive()) {
-                HomeUI::GetInstance().ShowLauncher();
-            }
+            // A voice conversation on the desk stage ends here: hand the stage
+            // back to the standee (EndAi greets and resumes the idle rotation).
+            HomeUI::GetInstance().EndAi();
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
@@ -1252,14 +1249,18 @@ void Application::HandleStateChangedEvent() {
             display->SetChatMessage("system", "");
             if (!asr_only_ && !HomeUI::GetInstance().IsRecorderActive()) {
                 HomeUI::GetInstance().ShowAi();
+                HomeUI::GetInstance().SetAiPhase(HomeUI::AiPhase::kThinking);
             }
             break;
         case kDeviceStateListening:
             display->SetStatus(Lang::Strings::LISTENING);
-            display->SetEmotion("neutral");
             if (!asr_only_ && !HomeUI::GetInstance().IsRecorderActive()) {
                 HomeUI::GetInstance().ShowAi();
+                HomeUI::GetInstance().SetAiPhase(HomeUI::AiPhase::kListening);
             }
+            // Enter the desk AI mode first: the "listening" mood is then
+            // forwarded to the stage eyes (and to the eyes page as before).
+            display->SetEmotion("listening");
 
             // Make sure the audio processor is running
             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
@@ -1280,6 +1281,7 @@ void Application::HandleStateChangedEvent() {
             display->SetStatus(Lang::Strings::SPEAKING);
             if (!asr_only_ && !HomeUI::GetInstance().IsRecorderActive()) {
                 HomeUI::GetInstance().ShowAi();
+                HomeUI::GetInstance().SetAiPhase(HomeUI::AiPhase::kSpeaking);
             }
 
             if (listening_mode_ != kListeningModeRealtime) {

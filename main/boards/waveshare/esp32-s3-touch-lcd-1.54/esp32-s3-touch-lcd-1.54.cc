@@ -102,7 +102,17 @@ public:
         eye_face_->Create(emoji_box_, layout);
     }
 
+    // Voice conversation runs on the desk stage (B layout): the dialogue text
+    // and emotions are mirrored into the stage bubble / eyes instead of the
+    // full-screen eyes page. The classic chat UI still receives them so the
+    // page stays consistent if it is ever shown again.
+    void SetChatMessage(const char* role, const char* content) override {
+        SpiLcdDisplay::SetChatMessage(role, content);
+        HomeUI::GetInstance().OnAiChatMessage(role, content);
+    }
+
     bool SetEmotion(const char* emotion) override {
+        HomeUI::GetInstance().OnAiEmotion(emotion);
         if (eye_face_ == nullptr) {
             return SpiLcdDisplay::SetEmotion(emotion);
         }
