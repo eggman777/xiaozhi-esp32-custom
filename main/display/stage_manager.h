@@ -3,16 +3,31 @@
 
 #include <lvgl.h>
 
+#include <cstdint>
+
 #include "eye_face.h"
 
 // The "stage" at the top of the desk main screen (x 12..228, y 30..152).
-// P1 ships the eyes channel only: it embeds the same EyeFace widget used by
-// the voice-assistant page (idle director, blinks, glances, emotions), scaled
-// to the stage box. Later channels (photo / pixel art) plug in behind the
-// same object. EyeFace already skips rendering while its screen is hidden, so
-// StageManager owns no timer of its own.
+// It embeds the same EyeFace widget used by the voice-assistant page (idle
+// director, blinks, glances, emotions) and owns the one-line bubble under it.
+//
+// P2 gives the stage a tiny event bus:
+//  - Emit(priority, text, ms, mood): app -> stage messages. Higher priority
+//    takes over at once; lower priority waits in a small queue and plays when
+//    the current line expires. Events posted while the desk is covered by an
+//    app page stay queued and play as soon as the desk is shown again.
+//  - SetStatusLine(text): persistent line (pomodoro countdown) that replaces
+//    the idle rotation whenever no event is on screen.
+//  - Idle: a short list of character lines rotates while the desk is on screen.
+// EyeFace and the bubble timer both skip work while the desk screen is hidden.
 class StageManager {
 public:
+    // Priority levels for bubble events.
+    enum Priority : uint8_t {
+        kPriNormal = 2,  // app results, poke reply
+        kPriHigh = 3,    // phase finished, alarm dismissed
+    };
+
     StageManager() = default;
     ~StageManager() = default;
 
@@ -27,22 +42,60 @@ public:
     // One-line bubble under the stage (the character's voice).
     void SetBubble(const char* text);
 
+    // Posts an event line. duration_ms = 0 uses a default (~2.6 s). `mood`
+    // optionally triggers an EyeFace reaction ("happy"/"confused"/"angry").
+    void Emit(uint8_t priority, const char* text, uint32_t duration_ms = 0,
+              const char* mood = nullptr);
+
+    // Persistent line shown in place of the idle rotation (pomodoro countdown).
+    // An empty string clears it. Ignored while a higher-priority event shows,
+    // and applied as soon as that event ends.
+    void SetStatusLine(const char* text);
+
     // Poke reaction (tap on the stage): the same tap combo the assistant page
-    // has always had - 1 tap happy, 2 taps confused, 3 taps angry, easing back
-    // to idle by itself.
+    // has always had - 1 tap happy, 2 taps confused, 3 taps angry - with a
+    // matching reply in the bubble.
     void Poke();
 
     lv_obj_t* root() const { return stage_; }
 
 private:
+    static constexpr int kTextMax = 48;
+    static constexpr int kQueueMax = 4;
+
+    struct Pending {
+        uint8_t priority = 0;
+        uint32_t duration_ms = 0;
+        char text[kTextMax] = "";
+        char mood[12] = "";
+    };
+
+    static void OnTick(lv_timer_t* timer);
+    void Tick();
+    void StartEvent(const Pending& ev, uint32_t now);
+    void Enqueue(const Pending& ev);
+    void ApplyBubble(const char* text);
+
     lv_obj_t* stage_ = nullptr;
     EyeFace eyes_;
     lv_obj_t* bubble_box_ = nullptr;
     lv_obj_t* bubble_label_ = nullptr;
+    lv_timer_t* timer_ = nullptr;
 
     // Tap combo state for Poke().
     uint32_t tap_count_ = 0;
     uint32_t tap_last_ms_ = 0;
+
+    // Bubble state.
+    char shown_[kTextMax] = "";       // text currently painted on the label
+    char status_line_[kTextMax] = ""; // persistent status (pomodoro countdown)
+    Pending active_;
+    bool event_active_ = false;
+    uint32_t event_until_ms_ = 0;
+    Pending queue_[kQueueMax];
+    int queue_count_ = 0;
+    int idle_idx_ = 0;
+    uint32_t idle_last_ms_ = 0;
 };
 
 #endif  // STAGE_MANAGER_H

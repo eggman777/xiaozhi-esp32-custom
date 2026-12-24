@@ -1080,6 +1080,7 @@ void HomeUI::SetWakeCallback(std::function<void()> cb) {
 }
 
 void HomeUI::ShowLauncherLocked() {
+    const Page prev_page = active_page_;
     LeaveAlbumIfNeededLocked();
     LeaveRecorderIfNeededLocked();
     active_page_ = Page::kLauncher;
@@ -1098,6 +1099,11 @@ void HomeUI::ShowLauncherLocked() {
     if (launcher_screen_ != nullptr) {
         lv_screen_load(launcher_screen_);
         UpdateDeskClock();
+        UpdateDeskStageStatus();
+    }
+    // Coming back from the full-screen eyes page: greet in the bubble.
+    if (prev_page == Page::kAi && stage_ != nullptr) {
+        stage_->Emit(StageManager::kPriNormal, "聊完啦，随时叫我～", 2400, "happy");
     }
 }
 
@@ -1220,6 +1226,7 @@ void HomeUI::ShowClockLocked() {
 void HomeUI::UpdateClock() {
     if (active_page_ == Page::kLauncher) {
         UpdateDeskClock();
+        UpdateDeskStageStatus();
     }
 
     // Ringing: replay the chime every 3 s and auto-snooze/dismiss after the
@@ -1349,10 +1356,89 @@ void HomeUI::SetReturnHomeCallback(std::function<void()> cb) {
 }
 
 void HomeUI::ReturnHomeFromGesture() {
+    const Page from = active_page_;
     if (on_return_home_) {
         on_return_home_();
     }
     ShowLauncherLocked();
+    if (stage_ == nullptr) {
+        return;
+    }
+    // Return show: the character reacts to what was just done in the app.
+    // Events posted while the app page was up (e.g. "recording saved") are
+    // still queued and play right after this line.
+    switch (from) {
+        case Page::kClock: {
+            char buf[32];
+            time_t now = time(nullptr);
+            struct tm tm_now;
+            localtime_r(&now, &tm_now);
+            if (tm_now.tm_year + 1900 >= 2020) {
+                snprintf(buf, sizeof(buf), "现在 %d 点 %d 分", tm_now.tm_hour, tm_now.tm_min);
+                stage_->Emit(StageManager::kPriNormal, buf, 2400);
+            }
+            break;
+        }
+        case Page::kPomodoro:
+        case Page::kPomoSettings:
+            if (pomo_phase_state_ != Phase::kIdle) {
+                if (!pomo_running_) {
+                    stage_->Emit(StageManager::kPriNormal, "专注暂停中，记得回来", 2400);
+                } else if (pomo_phase_state_ == Phase::kFocus) {
+                    stage_->Emit(StageManager::kPriNormal, "专注继续，加油！", 2200);
+                } else {
+                    stage_->Emit(StageManager::kPriNormal, "休息一下，别急～", 2200);
+                }
+            }
+            break;
+        case Page::kWater:
+            stage_->Emit(StageManager::kPriNormal, "喝了口水，真舒服～", 2400, "happy");
+            break;
+        case Page::kAlbum:
+            if (album_count_ > 0) {
+                char buf[32];
+                snprintf(buf, sizeof(buf), "一共 %d 张回忆", album_count_);
+                stage_->Emit(StageManager::kPriNormal, buf, 2400);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+// Stage status line: while a pomodoro phase is active (running or paused), the
+// bubble shows the countdown instead of the idle rotation. Updated once a
+// second from UpdateClock() while the desk is visible; SetStatusLine() drops
+// identical text, so the label is only touched when the minute changes.
+void HomeUI::UpdateDeskStageStatus() {
+    if (stage_ == nullptr) {
+        return;
+    }
+    char buf[48];
+    buf[0] = '\0';
+    if (pomo_phase_state_ != Phase::kIdle) {
+        int remaining = pomo_remaining_;
+        if (pomo_running_ && pomo_deadline_us_ > 0) {
+            int64_t left = (pomo_deadline_us_ - esp_timer_get_time()) / 1000000;
+            remaining = static_cast<int>(std::max<int64_t>(0, left));
+        }
+        const char* lead = "暂停中";
+        if (pomo_running_) {
+            if (pomo_phase_state_ == Phase::kFocus) {
+                lead = "专注中";
+            } else if (pomo_phase_state_ == Phase::kLongBreak) {
+                lead = "长休息中";
+            } else {
+                lead = "休息中";
+            }
+        }
+        if (remaining < 60) {
+            snprintf(buf, sizeof(buf), "%s · 还剩 %d 秒", lead, remaining);
+        } else {
+            snprintf(buf, sizeof(buf), "%s · 还剩 %d 分", lead, (remaining + 59) / 60);
+        }
+    }
+    stage_->SetStatusLine(buf);
 }
 
 // Back one level, the way a hardware back key would pop the stack:
@@ -2507,6 +2593,9 @@ void HomeUI::DismissAlarmLocked(bool restore_page) {
     if (restore_page) {
         RestorePageAfterAlarmLocked();
     }
+    if (restore_page && active_page_ == Page::kLauncher && stage_ != nullptr) {
+        stage_->Emit(StageManager::kPriHigh, "起床啦，早安～", 2600, "happy");
+    }
 }
 
 void HomeUI::SnoozeAlarmLocked() {
@@ -2520,6 +2609,11 @@ void HomeUI::SnoozeAlarmLocked() {
     StopAlarmPulseLocked();
     ESP_LOGI(TAG, "alarm snoozed (%d/%d)", alarm_snooze_count_, kAlarmSnoozeMax);
     RestorePageAfterAlarmLocked();
+    if (active_page_ == Page::kLauncher && stage_ != nullptr) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "再眯 %d 分钟…", kAlarmSnoozeMinutes);
+        stage_->Emit(StageManager::kPriNormal, buf, 2200);
+    }
 }
 
 void HomeUI::RestorePageAfterAlarmLocked() {
@@ -2963,6 +3057,7 @@ void HomeUI::CompletePhase() {
     if (on_chime_) {
         on_chime_();
     }
+    const Phase finished = pomo_phase_state_;
     if (pomo_phase_state_ == Phase::kFocus) {
         AdvanceAfterFocus();
     } else {
@@ -2973,6 +3068,15 @@ void HomeUI::CompletePhase() {
         pomo_running_ = true;
     }
     UpdatePomodoroUi();
+    // If the desk happens to be visible while a phase ends, celebrate here;
+    // when the pomodoro page is on screen its own UI and chime already cover it.
+    if (active_page_ == Page::kLauncher && stage_ != nullptr) {
+        if (finished == Phase::kFocus) {
+            stage_->Emit(StageManager::kPriHigh, "专注完成啦，休息一下", 3000, "happy");
+        } else {
+            stage_->Emit(StageManager::kPriHigh, "休息结束，继续专注", 3000);
+        }
+    }
 }
 
 void HomeUI::SkipPomodoro() {
@@ -4754,6 +4858,13 @@ void HomeUI::FinishRecordingLocked() {
         }
     }
     StartRecorderUiTimer();
+    if (saved && stage_ != nullptr) {
+        // Queued while the detail page is showing; plays once back on the desk.
+        const int secs = std::max(1, static_cast<int>((rec_detail_duration_ms_ + 500) / 1000));
+        char buf[32];
+        snprintf(buf, sizeof(buf), "记下了，%d 秒", secs);
+        stage_->Emit(StageManager::kPriNormal, buf, 2800);
+    }
 }
 
 void HomeUI::DisarmRecorderDelete() {

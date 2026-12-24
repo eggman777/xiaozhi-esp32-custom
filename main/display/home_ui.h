@@ -129,6 +129,7 @@ private:
     void BuildAlarms();
     void ShowLauncherLocked();
     void UpdateDeskClock();
+    void UpdateDeskStageStatus();
 
     // desk dock: 4 keys pressed/bounced like the old launcher tiles; a tap
     // waits kOpenDelayMs so the bounce is seen before the page switches.
