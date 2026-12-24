@@ -401,7 +401,8 @@ void EyeFace::Create(lv_obj_t* parent, const Layout& layout)
     next_blink_ = last_tick_ + 2500;
     next_glance_ = last_tick_ + 1500;
     next_act_ = last_tick_ + 1500;
-    timer_ = lv_timer_create(OnTimer, kFrameMs, this);
+    const uint32_t frame_ms = layout_.frame_ms >= 10 ? layout_.frame_ms : kFrameMs;
+    timer_ = lv_timer_create(OnTimer, frame_ms, this);
 
     ESP_LOGI(TAG, "Eyes ready: scale %.2f, half %.0f, centre y %d, squash %.2f",
              layout_.scale, layout_.half, layout_.center_y, layout_.squash);
@@ -424,6 +425,9 @@ void EyeFace::SetColors(lv_color_t eye, lv_color_t bg)
 void EyeFace::SetLayout(const Layout& layout)
 {
     layout_ = layout;
+    if (timer_ != nullptr) {
+        lv_timer_set_period(timer_, layout_.frame_ms >= 10 ? layout_.frame_ms : kFrameMs);
+    }
 }
 
 void EyeFace::SetTilt(float x, float y)

@@ -2,6 +2,7 @@
 
 #include "display.h"
 #include "stage_manager.h"
+#include "mini_eyes_bar.h"
 #include "photo_album.h"
 #include "album_upload.h"
 #include "lvgl_theme.h"
@@ -234,8 +235,8 @@ constexpr uint32_t kRecDangerText = 0xFF9B9B;
 constexpr uint32_t kRecHint = 0x3B4655;
 constexpr int kRecDetailTrackW = 200;
 constexpr int kRecRowH = 26;
-constexpr int kRecListY = 42;
-constexpr int kRecListViewH = 130;  // 5 rows; ends at y=172, clear of the record button
+constexpr int kRecListY = 52;
+constexpr int kRecListViewH = 120;  // below header+storage line; ends at y=172
 constexpr int kRecTapSlopPx = 12;
 constexpr int kRecWaveBaseY = 142;
 constexpr int kRecWaveMaxH = 40;
@@ -2173,11 +2174,15 @@ void HomeUI::BuildAlarms() {
     lv_obj_set_style_text_font(alarm_list_screen_, &rec_ui_14, 0);
     lv_obj_set_style_bg_color(alarm_list_screen_, lv_color_hex(kClockBg), 0);
 
-    MakeLabel(alarm_list_screen_, "闹钟", &rec_ui_14, kClockInk, 14, 5);
+    alarm_list_eyes_ = new MiniEyesBar();
+    alarm_list_eyes_->Build(alarm_list_screen_, kClockInk, kClockBg, kClockCardRim);
 
-    // Compact warning in the header so it never collides with the first row.
-    alarm_warn_label_ = MakeLabel(alarm_list_screen_, "时间未同步", &rec_ui_14,
-                                  kAlarmWarn, 62, 5);
+    MakeLabel(alarm_list_screen_, "闹钟", &rec_ui_14, kClockInk, 14, 9);
+
+    // Compact warning in the header, kept right of the mini eyes and left of
+    // the "+" disc so it never collides with the first row.
+    alarm_warn_label_ = MakeLabel(alarm_list_screen_, "未同步", &rec_ui_14,
+                                  kAlarmWarn, 150, 9);
 
     // "+" add button, top-right: orange disc with two white bars.
     lv_obj_t* add_btn = MakeBox(alarm_list_screen_, 198, 2, 30, 30, 15, kClockAccent);
@@ -2220,12 +2225,15 @@ void HomeUI::BuildAlarms() {
     lv_obj_set_style_text_font(alarm_edit_screen_, &rec_ui_14, 0);
     lv_obj_set_style_bg_color(alarm_edit_screen_, lv_color_hex(kClockBg), 0);
 
+    alarm_edit_eyes_ = new MiniEyesBar();
+    alarm_edit_eyes_->Build(alarm_edit_screen_, kClockInk, kClockBg, kClockCardRim);
+
     lv_obj_t* back_btn =
-        MakeRimBox(alarm_edit_screen_, 10, 6, 30, 30, 15, kAlarmRowBg, kAlarmRowRim);
+        MakeRimBox(alarm_edit_screen_, 10, 2, 28, 28, 14, kAlarmRowBg, kAlarmRowRim);
     MakeCenteredLabel(back_btn, MATERIAL_SYMBOLS_ARROW_BACK, &font_material_symbols_20_4,
                       kClockInk);
-    RegisterHotspot(back_btn, kActAlarmBack, Page::kAlarmEdit, 0, 8, 8);
-    MakeLabel(alarm_edit_screen_, "编辑闹钟", &rec_ui_14, kClockInk, 48, 12);
+    RegisterHotspot(back_btn, kActAlarmBack, Page::kAlarmEdit, 0, 10, 8);
+    MakeLabel(alarm_edit_screen_, "编辑闹钟", &rec_ui_14, kClockInk, 44, 9);
 
     // Vertical plan (240 px tall, swipe hint at 230..234):
     //   header 6..36 | step-up 41..67 | digits 70..120 | step-down 123..149
@@ -2391,6 +2399,9 @@ void HomeUI::ShowAlarmListLocked() {
     RefreshAlarmListLocked();
     if (alarm_list_screen_ != nullptr) {
         lv_screen_load(alarm_list_screen_);
+        if (alarm_list_eyes_ != nullptr) {
+            alarm_list_eyes_->eyes().React("happy", 650);
+        }
     }
 }
 
@@ -2415,6 +2426,9 @@ void HomeUI::ShowAlarmEditLocked(int index, bool is_new) {
     UpdateAlarmEditUi();
     if (alarm_edit_screen_ != nullptr) {
         lv_screen_load(alarm_edit_screen_);
+        if (alarm_edit_eyes_ != nullptr) {
+            alarm_edit_eyes_->eyes().React("happy", 650);
+        }
     }
 }
 
@@ -2751,12 +2765,15 @@ void HomeUI::BuildPomodoro() {
     pomo_screen_ = CreateScreen();
     lv_obj_set_style_text_font(pomo_screen_, &pomo_ui_12, 0);
 
-    // Title, top-left (English uses the board font, not the Chinese subset).
+    pomo_eyes_ = new MiniEyesBar();
+    pomo_eyes_->Build(pomo_screen_, kTextColor, kBgColor, kCardBorderColor);
+
+    // Title in the 32px mini-eyes header (rec_ui_14 covers the shared hanzi).
     lv_obj_t* title = lv_label_create(pomo_screen_);
-    lv_label_set_text(title, "Pomodoro");
-    lv_obj_set_style_text_font(title, &font_noto_sans_basic_20_4, 0);
+    lv_label_set_text(title, "专注");
+    lv_obj_set_style_text_font(title, &rec_ui_14, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(kTextColor), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 16, 9);
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 14, 9);
 
     // Settings pill, top-right. Explicitly raised to the top so nothing
     // (label/arc) can intercept its clicks.
@@ -2844,6 +2861,9 @@ void HomeUI::BuildPomodoro() {
 void HomeUI::BuildPomoSettings() {
     pomo_settings_ = CreateScreen();
     lv_obj_set_style_text_font(pomo_settings_, &pomo_ui_12, 0);
+
+    pomo_settings_eyes_ = new MiniEyesBar();
+    pomo_settings_eyes_->Build(pomo_settings_, kTextColor, kBgColor, kCardBorderColor);
 
     lv_obj_t* title = lv_label_create(pomo_settings_);
     lv_label_set_text(title, "时长设置");
@@ -3112,6 +3132,9 @@ void HomeUI::ShowPomodoroLocked() {
     if (pomo_screen_ != nullptr) {
         lv_screen_load(pomo_screen_);
         UpdatePomodoroUi();
+        if (pomo_eyes_ != nullptr) {
+            pomo_eyes_->eyes().React("happy", 650);
+        }
     }
 }
 
@@ -3121,6 +3144,9 @@ void HomeUI::ShowPomoSettingsLocked() {
     if (pomo_settings_ != nullptr) {
         lv_screen_load(pomo_settings_);
         UpdatePomoSettingsUi();
+        if (pomo_settings_eyes_ != nullptr) {
+            pomo_settings_eyes_->eyes().React("happy", 650);
+        }
     }
 }
 
@@ -3255,11 +3281,14 @@ void HomeUI::BuildWater() {
     water_screen_ = CreateScreen();
     lv_obj_set_style_text_font(water_screen_, &font_noto_sans_basic_20_4, 0);
 
+    water_eyes_ = new MiniEyesBar();
+    water_eyes_->Build(water_screen_, kTextColor, kBgColor, kCardBorderColor);
+
     lv_obj_t* title = lv_label_create(water_screen_);
-    lv_label_set_text(title, "Water");
-    lv_obj_set_style_text_font(title, &font_noto_sans_basic_20_4, 0);
+    lv_label_set_text(title, "喝水");
+    lv_obj_set_style_text_font(title, &rec_ui_14, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(kTextColor), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 20, 8);
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 14, 9);
 
     lv_obj_t* hint = lv_label_create(water_screen_);
     lv_label_set_text(hint, "Tilt to flow  /  2 taps reset");
@@ -3845,6 +3874,9 @@ void HomeUI::ShowWaterLocked() {
         lv_screen_load(water_screen_);
         water_full_redraw_ = true;
         water_visible_ = true;
+        if (water_eyes_ != nullptr) {
+            water_eyes_->eyes().React("happy", 650);
+        }
     }
 }
 
@@ -4436,11 +4468,14 @@ void HomeUI::BuildRecorder() {
     lv_obj_set_style_bg_color(rec_list_screen_, lv_color_hex(kRecBg), 0);
     lv_obj_set_style_text_font(rec_list_screen_, &rec_ui_14, 0);
 
+    rec_list_eyes_ = new MiniEyesBar();
+    rec_list_eyes_->Build(rec_list_screen_, kRecText, kRecBg, kRecLine);
+
     lv_obj_t* title = RecLabel(rec_list_screen_, "录音机", kRecText);
-    lv_obj_set_pos(title, 14, 8);
+    lv_obj_set_pos(title, 14, 9);
 
     rec_storage_label_ = RecLabel(rec_list_screen_, "临时内存（重启清空）", kRecMuted);
-    lv_obj_set_pos(rec_storage_label_, 14, 26);
+    lv_obj_set_pos(rec_storage_label_, 14, 34);
     lv_obj_set_width(rec_storage_label_, 214);
     lv_label_set_long_mode(rec_storage_label_, LV_LABEL_LONG_DOT);
 
@@ -4533,8 +4568,11 @@ void HomeUI::BuildRecorder() {
     lv_obj_set_style_bg_color(rec_rec_screen_, lv_color_hex(kRecBg), 0);
     lv_obj_set_style_text_font(rec_rec_screen_, &rec_ui_14, 0);
 
+    rec_rec_eyes_ = new MiniEyesBar();
+    rec_rec_eyes_->Build(rec_rec_screen_, kRecText, kRecBg, kRecLine);
+
     lv_obj_t* rec_title = RecLabel(rec_rec_screen_, "正在录音", kRecMuted);
-    lv_obj_align(rec_title, LV_ALIGN_TOP_MID, 0, 24);
+    lv_obj_set_pos(rec_title, 14, 9);
 
     rec_elapsed_label_ = lv_label_create(rec_rec_screen_);
     lv_label_set_text(rec_elapsed_label_, "00:00");
@@ -4578,18 +4616,21 @@ void HomeUI::BuildRecorder() {
     lv_obj_set_style_bg_color(rec_detail_screen_, lv_color_hex(kRecBg), 0);
     lv_obj_set_style_text_font(rec_detail_screen_, &rec_ui_14, 0);
 
-    lv_obj_t* back_btn = RecRound(rec_detail_screen_, 34, kRecCard);
-    lv_obj_set_pos(back_btn, 8, 4);
+    rec_detail_eyes_ = new MiniEyesBar();
+    rec_detail_eyes_->Build(rec_detail_screen_, kRecText, kRecBg, kRecLine);
+
+    lv_obj_t* back_btn = RecRound(rec_detail_screen_, 28, kRecCard);
+    lv_obj_set_pos(back_btn, 8, 2);
     lv_obj_t* back_icon = lv_label_create(back_btn);
     lv_label_set_text(back_icon, MATERIAL_SYMBOLS_ARROW_BACK);
     lv_obj_set_style_text_font(back_icon, &font_material_symbols_20_4, 0);
     lv_obj_set_style_text_color(back_icon, lv_color_hex(kRecText), 0);
     lv_obj_center(back_icon);
     lv_obj_remove_flag(back_icon, LV_OBJ_FLAG_CLICKABLE);
-    RegisterHotspot(back_btn, kActRecBack, Page::kRecorderDetail, 0, 6, 6);
+    RegisterHotspot(back_btn, kActRecBack, Page::kRecorderDetail, 0, 8, 8);
 
     lv_obj_t* detail_title = RecLabel(rec_detail_screen_, "录音详情", kRecMuted);
-    lv_obj_align(detail_title, LV_ALIGN_TOP_MID, 0, 12);
+    lv_obj_set_pos(detail_title, 42, 9);
 
     rec_detail_name_ = RecLabel(rec_detail_screen_, "--", kRecText);
     lv_obj_set_pos(rec_detail_name_, 16, 44);
@@ -4657,8 +4698,11 @@ void HomeUI::BuildRecorder() {
     lv_obj_set_style_bg_color(rec_name_screen_, lv_color_hex(kRecBg), 0);
     lv_obj_set_style_text_font(rec_name_screen_, &rec_ui_14, 0);
 
+    rec_name_eyes_ = new MiniEyesBar();
+    rec_name_eyes_->Build(rec_name_screen_, kRecText, kRecBg, kRecLine);
+
     lv_obj_t* name_title = RecLabel(rec_name_screen_, "语音命名", kRecMuted);
-    lv_obj_align(name_title, LV_ALIGN_TOP_MID, 0, 18);
+    lv_obj_set_pos(name_title, 14, 9);
 
     rec_name_disc_ = RecRound(rec_name_screen_, 64, kRecCard);
     lv_obj_set_pos(rec_name_disc_, 88, 42);
@@ -4780,6 +4824,9 @@ void HomeUI::ShowRecorderListLocked() {
     RefreshRecorderListLocked();
     if (rec_list_screen_ != nullptr) {
         lv_screen_load(rec_list_screen_);
+        if (rec_list_eyes_ != nullptr) {
+            rec_list_eyes_->eyes().React("happy", 650);
+        }
     }
     StartRecorderUiTimer();
 }
@@ -4813,6 +4860,9 @@ void HomeUI::ShowRecorderDetailLocked(const std::string& id) {
     RefreshRecorderDetailLocked();
     if (rec_detail_screen_ != nullptr) {
         lv_screen_load(rec_detail_screen_);
+        if (rec_detail_eyes_ != nullptr) {
+            rec_detail_eyes_->eyes().React("happy", 650);
+        }
     }
     StartRecorderUiTimer();
 }
@@ -4823,6 +4873,9 @@ void HomeUI::ShowRecorderNameLocked() {
     rec_name_pulse_ = 0;
     if (rec_name_screen_ != nullptr) {
         lv_screen_load(rec_name_screen_);
+        if (rec_name_eyes_ != nullptr) {
+            rec_name_eyes_->eyes().React("happy", 650);
+        }
     }
     StartRecorderUiTimer();
     UpdateRecorderNamingUi();

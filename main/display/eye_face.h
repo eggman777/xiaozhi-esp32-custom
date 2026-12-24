@@ -27,6 +27,9 @@ public:
         float half = 48.0f;     // half the distance between the two eye centres
         int center_y = 104;     // eye centre measured from the top of the widget
         float squash = 1.0f;    // <1 pulls h toward w (rounder); 1.0 keeps 76:150
+        // Render cadence in ms. Full-size eyes run at 50 fps; the 32px header
+        // eyes are tiny enough that 30 fps looks the same and saves bus time.
+        uint32_t frame_ms = 20;
     };
 
     EyeFace() = default;

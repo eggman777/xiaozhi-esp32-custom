@@ -14,6 +14,7 @@
 
 class Display;
 class StageManager;
+class MiniEyesBar;
 
 // App launcher (desk) with these screens:
 //   launcher_screen_   (level 1: desk = top bar + stage + bubble + 4-key dock)
@@ -347,6 +348,8 @@ private:
     lv_obj_t* alarm_list_screen_ = nullptr;
     lv_obj_t* alarm_edit_screen_ = nullptr;
     lv_obj_t* alarm_ring_screen_ = nullptr;
+    MiniEyesBar* alarm_list_eyes_ = nullptr;
+    MiniEyesBar* alarm_edit_eyes_ = nullptr;
     lv_obj_t* alarm_warn_label_ = nullptr;
     lv_obj_t* alarm_empty_label_ = nullptr;
     lv_obj_t* alarm_row_[kMaxAlarms] = {};
@@ -386,6 +389,8 @@ private:
     // pomodoro members
     lv_obj_t* pomo_screen_ = nullptr;
     lv_obj_t* pomo_settings_ = nullptr;
+    MiniEyesBar* pomo_eyes_ = nullptr;
+    MiniEyesBar* pomo_settings_eyes_ = nullptr;
     lv_obj_t* pomo_arc_ = nullptr;
     lv_obj_t* pomo_time_ = nullptr;
     lv_obj_t* pomo_phase_ = nullptr;
@@ -409,6 +414,10 @@ private:
     lv_obj_t* rec_rec_screen_ = nullptr;
     lv_obj_t* rec_detail_screen_ = nullptr;
     lv_obj_t* rec_name_screen_ = nullptr;
+    MiniEyesBar* rec_list_eyes_ = nullptr;
+    MiniEyesBar* rec_rec_eyes_ = nullptr;
+    MiniEyesBar* rec_detail_eyes_ = nullptr;
+    MiniEyesBar* rec_name_eyes_ = nullptr;
     lv_obj_t* rec_storage_label_ = nullptr;
     lv_obj_t* rec_empty_label_ = nullptr;
     int rec_empty_hint_kind_ = -1;  // cached empty-list hint variant
@@ -487,6 +496,7 @@ private:
     // internal SRAM; only the RGB565 canvas sits in PSRAM.
     static constexpr int kWaterRingPoints = 26;
     lv_obj_t* water_screen_ = nullptr;
+    MiniEyesBar* water_eyes_ = nullptr;
     lv_obj_t* water_canvas_ = nullptr;
     void* water_buf_ = nullptr;
     bool water_full_redraw_ = false;
