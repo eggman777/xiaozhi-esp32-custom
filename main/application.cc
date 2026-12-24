@@ -1239,15 +1239,27 @@ void Application::HandleStateChangedEvent() {
             }
             audio_service_.EnableVoiceProcessing(false);
             audio_service_.EnableWakeWordDetection(!HomeUI::GetInstance().IsRecorderActive());
+            // A chat session opened from the desk (or any app page) hands the
+            // screen to the full eyes page; once the conversation is over and
+            // nothing else holds the display, return to the desk stage.
+            if (HomeUI::GetInstance().IsAiActive()) {
+                HomeUI::GetInstance().ShowLauncher();
+            }
             break;
         case kDeviceStateConnecting:
             display->SetStatus(Lang::Strings::CONNECTING);
             display->SetEmotion("neutral");
             display->SetChatMessage("system", "");
+            if (!asr_only_ && !HomeUI::GetInstance().IsRecorderActive()) {
+                HomeUI::GetInstance().ShowAi();
+            }
             break;
         case kDeviceStateListening:
             display->SetStatus(Lang::Strings::LISTENING);
             display->SetEmotion("neutral");
+            if (!asr_only_ && !HomeUI::GetInstance().IsRecorderActive()) {
+                HomeUI::GetInstance().ShowAi();
+            }
 
             // Make sure the audio processor is running
             if (play_popup_on_listening_ || !audio_service_.IsAudioProcessorRunning()) {
@@ -1266,6 +1278,9 @@ void Application::HandleStateChangedEvent() {
             break;
         case kDeviceStateSpeaking:
             display->SetStatus(Lang::Strings::SPEAKING);
+            if (!asr_only_ && !HomeUI::GetInstance().IsRecorderActive()) {
+                HomeUI::GetInstance().ShowAi();
+            }
 
             if (listening_mode_ != kListeningModeRealtime) {
                 audio_service_.EnableVoiceProcessing(false);

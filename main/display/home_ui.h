@@ -13,24 +13,11 @@
 #include "voice_recorder.h"
 
 class Display;
+class StageManager;
 
-// Visual layers of one launcher tile. Kept so the press / entrance animations
-// can address each layer directly instead of walking LVGL's object tree.
-struct LauncherTileParts {
-    lv_obj_t* tile = nullptr;        // outer block, clickable, deep "side" colour
-    lv_obj_t* face = nullptr;        // gradient face, flattens on press
-    lv_obj_t* disc = nullptr;        // warm-white icon disc
-    lv_obj_t* icon_label = nullptr;
-    lv_obj_t* title_label = nullptr;
-    uint32_t light_color = 0;        // face gradient top
-    uint32_t base_color = 0;         // face gradient bottom
-    int base_x = 0;                  // resting position inside the viewport
-    int base_y = 0;
-};
-
-// App launcher with these screens:
-//   launcher_screen_   (level 1: app cards)
-//   ai_screen_         (level 2: the existing xiaozhi chat UI)
+// App launcher (desk) with these screens:
+//   launcher_screen_   (level 1: desk = top bar + stage + bubble + 4-key dock)
+//   ai_screen_         (level 2: the existing xiaozhi chat UI / eyes)
 //   clock_screen_      (level 2: clock app, flip-card face)
 //   alarm_list_        (level 3: alarm list inside the clock app)
 //   alarm_edit_        (level 4: alarm time editor)
@@ -56,6 +43,14 @@ public:
     void ShowRecorder();
     void SetReturnHomeCallback(std::function<void()> cb);
     void ReturnHomeFromGesture();
+
+    // True while the desk (main screen) is the active page. Application uses
+    // this to decide whether a conversation started from the physical button
+    // should bring up the full-screen eyes/chat page.
+    bool IsDeskActive() const { return active_page_ == Page::kLauncher; }
+
+    // True while the AI chat page (eyes) is showing.
+    bool IsAiActive() const { return active_page_ == Page::kAi; }
 
     // True while a pomodoro countdown is actively running. Application uses
     // this to keep the device awake (no screen dim / power off) during a session.
@@ -129,28 +124,19 @@ private:
     };
 
     void Build();
+    void BuildDesk();
     void BuildClock();
     void BuildAlarms();
     void ShowLauncherLocked();
-    void RememberLauncherScroll();
-    void SetLauncherScroll(int offset);
-    void UpdateLauncherClock();
+    void UpdateDeskClock();
 
-    // launcher micro-interactions (press sink/bounce, staggered entrance,
-    // hint-bar breathing). All of them only repaint tile-sized regions.
-    static constexpr int kLauncherTileCount = 6;
-    void StartLauncherEntrance();
-    void PrepareLauncherTilesHidden();
-    void FinishLauncherEntrance();
-    void StartLauncherHintBreathing();
-    void StopLauncherHintBreathing();
-    void SetLauncherTilePressed(int index, bool pressed, int duration_ms);
-    int TileIndexForAction(int action) const;
-    static int LauncherTileIndexFromVar(void* var);
-    static void OnLauncherPressAnim(void* var, int32_t value);
-    static void OnLauncherEnterAnim(void* var, int32_t value);
-    static void OnLauncherHintAnim(void* var, int32_t value);
-    static void OnLauncherOpenTimer(lv_timer_t* timer);
+    // desk dock: 4 keys pressed/bounced like the old launcher tiles; a tap
+    // waits kOpenDelayMs so the bounce is seen before the page switches.
+    static constexpr int kDockKeyCount = 4;
+    void SetDockKeyPressed(int index, bool pressed);
+    static void OnDockPressAnim(void* var, int32_t value);
+    static void OnDeskOpenTimer(lv_timer_t* timer);
+    bool DeskHitStage(int x, int y) const;
     void ShowAiLocked();
     void ShowClockLocked();
     void ShowPomodoroLocked();
@@ -469,18 +455,26 @@ private:
     int rec_name_pulse_ = 0;
     lv_timer_t* rec_ui_timer_ = nullptr;
 
-    // launcher scrolling viewport (vertical grid of app tiles)
-    lv_obj_t* launcher_view_ = nullptr;
-    int launcher_scroll_base_ = 0;  // scroll_y captured on touch-down
-    int launcher_saved_scroll_ = 0; // scroll_y when leaving the launcher for an app
-    LauncherTileParts launcher_tiles_[kLauncherTileCount];
-    int launcher_pressed_tile_ = -1;   // -1 when no tile is held down
-    bool launcher_tiles_hidden_ = false; // tiles are parked at the entrance start state
-    lv_obj_t* launcher_hint_ = nullptr; // swipe-up bar of the launcher screen
-    lv_timer_t* launcher_open_timer_ = nullptr; // delays app opening for the bounce
-    int launcher_pending_action_ = 0;
-    int launcher_pending_data_ = 0;
-    // Launcher header shows the live time/date; cached so the labels are only
+    // desk (main page): top bar + stage (eyes channel) + bubble + 4-key dock
+    struct DockKey {
+        lv_obj_t* base = nullptr;   // deep-side block under the face
+        lv_obj_t* face = nullptr;   // rim box, flattens 48 -> 50 when pressed
+        lv_obj_t* icon = nullptr;
+        lv_obj_t* label = nullptr;
+        lv_obj_t* bar = nullptr;    // active underline
+        int action = 0;
+        int base_x = 0;
+        int base_y = 0;
+    };
+    DockKey dock_keys_[kDockKeyCount];
+    StageManager* stage_ = nullptr;
+    lv_obj_t* desk_water_ = nullptr;   // droplet pill in the top bar -> water page
+    int dock_pressed_key_ = -1;        // -1 when no key is held down
+    bool stage_pressed_ = false;       // finger went down on the stage box
+    lv_timer_t* desk_open_timer_ = nullptr;  // delays page switch for the bounce
+    int desk_pending_action_ = 0;
+    int desk_pending_data_ = 0;
+    // Desk top bar shows the live time/date; cached so the labels are only
     // touched when the minute or the day actually changes.
     lv_obj_t* launcher_time_ = nullptr;
     lv_obj_t* launcher_date_ = nullptr;

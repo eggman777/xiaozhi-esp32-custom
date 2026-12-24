@@ -142,11 +142,11 @@ EyeFace::Face EyeFace::FaceFor(Mood mood, float t, float squash)
             f.right.dy = -14;
             break;
         case Mood::kAngry:
-            l.w = 92;
-            l.h = 118;
+            l.w = 96;
+            l.h = 110;
             l.dy = 4;
-            l.lid = 0.36f;
-            l.lid_tilt = 16;  // inner edge lower
+            l.lid = 0.40f;
+            l.lid_tilt = 22;  // inner edge lower
             f = {l, Mirror(l)};
             break;
         case Mood::kSurprised:
@@ -315,8 +315,12 @@ void EyeFace::DrawEye(lv_layer_t* layer, const Geom& g, int32_t ox, int32_t oy,
             const float r = static_cast<float>(cx + reach);
             const float top = static_cast<float>(cy - reach);
             const float k = static_cast<float>(g.lid_r - g.lid_l) / std::max<int32_t>(1, g.w);
-            const float yl = static_cast<float>(g.lid_l) - k * (reach - g.w / 2);
-            const float yr = static_cast<float>(g.lid_r) + k * (reach - g.w / 2);
+            // lid_l / lid_r are widget-local (ComputeEye works in local
+            // coordinates); shift them by oy like cx/cy above, otherwise a face
+            // nested in a container (the desk stage at y=30) paints its lid
+            // wedge 30px too high and the eye reads as a round blob.
+            const float yl = static_cast<float>(oy + g.lid_l) - k * (reach - g.w / 2);
+            const float yr = static_cast<float>(oy + g.lid_r) + k * (reach - g.w / 2);
 
             lv_draw_triangle_dsc_t tri;
             lv_draw_triangle_dsc_init(&tri);
@@ -716,7 +720,10 @@ void EyeFace::Render()
     const float half = layout_.half;
     lv_area_t origin;
     lv_obj_get_coords(obj_, &origin);
-    const float mid = static_cast<float>(origin.x1) + lv_obj_get_width(obj_) / 2.0f;
+    // Geometry stays widget-local here: invalidation shifts by origin below and
+    // DrawEye adds origin again. Using an absolute mid double-counted the parent
+    // offset whenever the face did not sit at the screen origin (stage frame).
+    const float mid = static_cast<float>(lv_obj_get_width(obj_)) / 2.0f;
 
     const Geom next[2] = {
         ComputeEye(face_.left, mid - half, blink, now, 0),
