@@ -204,11 +204,8 @@ idf.py -p <PORT> flash monitor
 - 板级编译参数已写入 `main/boards/waveshare/esp32-s3-touch-lcd-1.54/config.json`（多行聊天、设备端 AEC、小内存分配走内部 RAM）；`sdkconfig.defaults` 也已调整为性能优化编译、LVGL 10 ms 刷新周期和 1000 Hz FreeRTOS tick，无需手动修改。
 - 设备配网与后端服务配置与上游一致，参见 [xiaozhi 文档](https://docs.xiaozhi.me/)。
 
-### 本地验证时的可选配置
+### 使用提示
 
-以下设置只保存在本地 `sdkconfig`（已被 `.gitignore` 忽略），不随仓库提交，可按需在 `idf.py menuconfig` 中修改：
-
-- **自定义唤醒词**：验证固件使用 MultiNet 自定义唤醒词「你好雪微」（拼音 `ni hao xue wei`，阈值 20%），对应 `CONFIG_USE_CUSTOM_WAKE_WORD=y`，并需要重新打包 assets。默认克隆构建使用上游默认唤醒词配置。
 - **TF 卡**：需为 FAT 格式，固件不会自动格式化；不插卡时相册显示内置示例图，录音存临时内存。
 
 ## 已知限制
