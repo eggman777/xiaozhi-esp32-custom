@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include <esp_log.h>
+
 // rec_ui_14: 14px Chinese font with the common-hanzi set (see CMakeLists.txt).
 LV_FONT_DECLARE(rec_ui_14);
 
@@ -48,6 +50,19 @@ constexpr uint32_t kAiScrollLoopGapMs = 700;
 const char* const kAiLoopGap = "        ";  // 8 spaces between the loop copies
 constexpr uint32_t kAiUserInk = 0x8A5F48;
 const char* const kAiListeningHint = "在听，你说～";
+
+// Stage channel picker (long press on the stage).
+constexpr uint32_t kBarFill = 0xFFFCF7;
+constexpr uint32_t kBarRim = 0xF3D8C4;
+constexpr uint32_t kBarOnFill = 0xE25F22;   // same accent as the dock / clock
+constexpr uint32_t kBarInk = 0x432A20;
+constexpr int kBarH = 30;
+constexpr int kPillW = 54;
+constexpr int kPillH = 22;
+constexpr int kBarPad = 4;
+constexpr int kBarGap = 4;
+constexpr int kBarW = kPillW * StageManager::kChannelCount +
+                      kBarGap * (StageManager::kChannelCount - 1) + kBarPad * 2;
 
 // UTF-8 safe copy: if the text does not fit, cut on a character boundary so a
 // half hanzi never reaches the label.
@@ -160,6 +175,44 @@ void StageManager::Build(lv_obj_t* parent, int x, int y, int w, int h) {
     // queued ones, and falls back to the pomodoro status line. It does nothing
     // while another page covers the desk.
     timer_ = lv_timer_create(OnTick, 1000, this);
+
+    // Channel picker overlay: a small pill bar in the lower part of the stage,
+    // hidden until a long press on the stage. It sits above the eyes and the
+    // (lazily created) pixel theme canvas.
+    channel_bar_ = lv_obj_create(stage_);
+    lv_obj_set_pos(channel_bar_, (w - kBarW) / 2, h - kBarH - 3);
+    lv_obj_set_size(channel_bar_, kBarW, kBarH);
+    lv_obj_set_style_radius(channel_bar_, kBarH / 2, 0);
+    lv_obj_set_style_bg_color(channel_bar_, lv_color_hex(kBarFill), 0);
+    lv_obj_set_style_bg_opa(channel_bar_, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(channel_bar_, 1, 0);
+    lv_obj_set_style_border_color(channel_bar_, lv_color_hex(kBarRim), 0);
+    lv_obj_set_style_shadow_width(channel_bar_, 0, 0);
+    lv_obj_set_style_outline_width(channel_bar_, 0, 0);
+    lv_obj_set_style_pad_all(channel_bar_, 0, 0);
+    lv_obj_remove_flag(channel_bar_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(channel_bar_, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(channel_bar_, LV_OBJ_FLAG_HIDDEN);
+    const char* names[kChannelCount] = {"眼睛", "主题"};
+    for (int i = 0; i < kChannelCount; ++i) {
+        lv_obj_t* pill = lv_obj_create(channel_bar_);
+        lv_obj_set_pos(pill, kBarPad + i * (kPillW + kBarGap), kBarPad);
+        lv_obj_set_size(pill, kPillW, kPillH);
+        lv_obj_set_style_radius(pill, kPillH / 2, 0);
+        lv_obj_set_style_border_width(pill, 0, 0);
+        lv_obj_set_style_shadow_width(pill, 0, 0);
+        lv_obj_set_style_outline_width(pill, 0, 0);
+        lv_obj_set_style_pad_all(pill, 0, 0);
+        lv_obj_remove_flag(pill, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(pill, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t* lab = lv_label_create(pill);
+        lv_label_set_text(lab, names[i]);
+        lv_obj_set_style_text_font(lab, &rec_ui_14, 0);
+        lv_obj_center(lab);
+        channel_pill_[i] = pill;
+        channel_label_[i] = lab;
+    }
+    UpdateChannelBar();
 }
 
 void StageManager::ApplyBubble(const char* text) {
@@ -267,6 +320,7 @@ void StageManager::SetStatusLine(const char* text) {
     }
     strncpy(status_line_, text, sizeof(status_line_) - 1);
     status_line_[sizeof(status_line_) - 1] = '\0';
+    UpdateThemeMood();
     if (stage_ == nullptr || ai_mode_) {
         return;
     }
@@ -350,6 +404,23 @@ void StageManager::Poke() {
     const bool same_combo = tap_count_ > 0 && (now - tap_last_ms_) <= kPokeComboWindowMs;
     tap_count_ = same_combo ? tap_count_ + 1 : 1;
     tap_last_ms_ = now;
+    if (channel_ == kChannelTheme && theme_.ready()) {
+        // Pixel pet reaction: hop + happy eyes, with pet lines on the combo.
+        const char* line = "今天也要加油呀！";
+        if (tap_count_ >= 3) {
+            tap_count_ = 0;
+            tap_last_ms_ = 0;
+            line = "别戳啦！";
+        } else if (tap_count_ == 2) {
+            line = "好舒服～";
+        }
+        theme_.Tap();
+        if (theme_.Render(lv_tick_get(), true)) {
+            lv_obj_invalidate(theme_.canvas());
+        }
+        Emit(kPriNormal, line, kPokeLineMs + 200);
+        return;
+    }
     const char* mood = "happy";
     const char* line = "嘿嘿～";
     if (tap_count_ >= 3) {
@@ -474,16 +545,20 @@ void StageManager::SetAiMode(bool on) {
     }
     ai_mode_ = on;
     if (on) {
-        // The dialogue owns the stage: drop a pending app line and freeze the
-        // idle rotation / status line until the conversation ends.
+        // The dialogue owns the stage: drop a pending app line, freeze the
+        // idle rotation / status line and bring the eyes back (even if the
+        // theme channel was showing) until the conversation ends.
         event_active_ = false;
         queue_count_ = 0;
+        ShowChannelBar(false);
         ApplyAiBubbleStyle(true);
+        ApplyChannelVisuals();
         ApplyBubble(kAiListeningHint);
     } else {
         event_active_ = false;
         idle_last_ms_ = lv_tick_get();
         ApplyAiBubbleStyle(false);
+        ApplyChannelVisuals();
     }
 }
 
@@ -507,4 +582,141 @@ void StageManager::AiEmotion(const char* emotion) {
         return;
     }
     eyes_.SetEmotion(emotion);
+}
+
+// ---- stage channels: eyes / pixel theme ------------------------------------
+
+void StageManager::SetChannel(uint8_t channel) {
+    if (stage_ == nullptr) {
+        return;
+    }
+    if (channel >= kChannelCount) {
+        channel = kChannelEyes;
+    }
+    channel_ = channel;
+    UpdateChannelBar();
+    ApplyChannelVisuals();
+}
+
+void StageManager::EnsureTheme() {
+    if (stage_ == nullptr) {
+        return;
+    }
+    if (!theme_.ready()) {
+        if (!theme_.Ensure(stage_)) {
+            return;
+        }
+        if (channel_bar_ != nullptr) {
+            lv_obj_move_foreground(channel_bar_);
+        }
+    }
+    if (theme_timer_ == nullptr) {
+        theme_timer_ = lv_timer_create(OnThemeTick, 100, this);
+    }
+}
+
+void StageManager::UpdateThemeMood() {
+    PixelTheme::Mood mood = PixelTheme::kMoodIdle;
+    if (status_line_[0] != '\0') {
+        if (strstr(status_line_, "专注") != nullptr) {
+            mood = PixelTheme::kMoodFocus;
+        } else if (strstr(status_line_, "休息") != nullptr) {
+            mood = PixelTheme::kMoodRest;
+        }
+    }
+    theme_.SetMood(mood);
+}
+
+void StageManager::OnThemeTick(lv_timer_t* timer) {
+    if (timer == nullptr) {
+        return;
+    }
+    auto* self = static_cast<StageManager*>(lv_timer_get_user_data(timer));
+    if (self == nullptr || self->stage_ == nullptr) {
+        return;
+    }
+    if (self->channel_ != kChannelTheme || self->ai_mode_) {
+        return;
+    }
+    if (lv_obj_get_screen(self->stage_) != lv_screen_active()) {
+        return;
+    }
+    if (self->theme_.Render(lv_tick_get(), false)) {
+        lv_obj_invalidate(self->theme_.canvas());
+    }
+}
+
+void StageManager::ApplyChannelVisuals() {
+    if (stage_ == nullptr) {
+        return;
+    }
+    const bool want_theme = (channel_ == kChannelTheme) && !ai_mode_;
+    if (want_theme) {
+        EnsureTheme();
+    }
+    const bool theme_on = want_theme && theme_.ready();
+    if (eyes_.obj() != nullptr) {
+        if (theme_on) {
+            lv_obj_add_flag(eyes_.obj(), LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(eyes_.obj(), LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    if (theme_.canvas() != nullptr) {
+        if (theme_on) {
+            lv_obj_remove_flag(theme_.canvas(), LV_OBJ_FLAG_HIDDEN);
+            UpdateThemeMood();
+            if (theme_.Render(lv_tick_get(), true)) {
+                lv_obj_invalidate(theme_.canvas());
+            }
+        } else {
+            lv_obj_add_flag(theme_.canvas(), LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+void StageManager::UpdateChannelBar() {
+    for (int i = 0; i < kChannelCount; ++i) {
+        if (channel_pill_[i] == nullptr) {
+            continue;
+        }
+        const bool on = (i == channel_);
+        lv_obj_set_style_bg_color(channel_pill_[i], lv_color_hex(on ? kBarOnFill : kBarFill), 0);
+        lv_obj_set_style_bg_opa(channel_pill_[i], on ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        lv_obj_set_style_text_color(channel_label_[i], lv_color_hex(on ? kBarFill : kBarInk), 0);
+    }
+}
+
+void StageManager::ShowChannelBar(bool on) {
+    if (channel_bar_ == nullptr) {
+        return;
+    }
+    if (on) {
+        UpdateChannelBar();
+        lv_obj_remove_flag(channel_bar_, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_move_foreground(channel_bar_);
+    } else {
+        lv_obj_add_flag(channel_bar_, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+bool StageManager::channel_bar_visible() const {
+    return channel_bar_ != nullptr && !lv_obj_has_flag(channel_bar_, LV_OBJ_FLAG_HIDDEN);
+}
+
+int StageManager::ChannelBarHit(int x, int y) const {
+    if (!channel_bar_visible()) {
+        return -1;
+    }
+    for (int i = 0; i < kChannelCount; ++i) {
+        if (channel_pill_[i] == nullptr) {
+            continue;
+        }
+        lv_area_t a;
+        lv_obj_get_coords(channel_pill_[i], &a);
+        if (x >= a.x1 && x <= a.x2 && y >= a.y1 && y <= a.y2) {
+            return i;
+        }
+    }
+    return -1;
 }

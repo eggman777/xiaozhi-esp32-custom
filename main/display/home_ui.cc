@@ -88,6 +88,7 @@ constexpr uint32_t kClockCardFace = 0xFFFCF7;
 constexpr uint32_t kClockCardRim = 0xF3D8C4;
 constexpr uint32_t kClockCardSide = 0xF2C3A5;
 constexpr uint32_t kClockAccent = 0xE25F22;
+constexpr uint32_t kClockAccentDeep = 0xC94E17;  // accent key side / pressed
 constexpr uint32_t kClockColon = 0xE25F22;
 constexpr uint32_t kClockSecTrack = 0xF3D8C4;
 constexpr uint32_t kClockPillBg = 0xFFDCC6;
@@ -197,7 +198,6 @@ constexpr int kDeskDockGap = 8;
 constexpr int kDeskDockX0 = 8;
 constexpr int kDockTapSlopPx = 22;
 constexpr int kDockCancelSlopPx = 26;
-constexpr uint32_t kDockOnRim = 0xF0C4AA;
 // Dock hit-test: the bottom bar is split into four equal 60px columns that
 // cover the whole panel width, gaps and side margins included, so a finger
 // landing in a gap or on the right edge still selects the nearest key (the
@@ -221,25 +221,28 @@ inline int DockKeyAt(int x, int y) {
 // Swipe-up hint bar tint used on the cream clock/alarm pages.
 constexpr uint32_t kHintPink = 0xE7B392;
 
-// Voice recorder app: dark "phone recorder" palette, red record accent.
-constexpr uint32_t kRecBg = 0x11151B;
-constexpr uint32_t kRecCard = 0x1B222C;
-constexpr uint32_t kRecCardHi = 0x2A3442;
-constexpr uint32_t kRecLine = 0x2C3746;
-constexpr uint32_t kRecText = 0xF2F6FB;
-constexpr uint32_t kRecMuted = 0x8FA0B2;
-constexpr uint32_t kRecAccent = 0xFF5D5D;
-constexpr uint32_t kRecAccentDeep = 0xD93B46;
-constexpr uint32_t kRecDangerBg = 0x3A2026;
-constexpr uint32_t kRecDangerText = 0xFF9B9B;
-constexpr uint32_t kRecHint = 0x3B4655;
-constexpr int kRecDetailTrackW = 200;
-constexpr int kRecRowH = 26;
+// Voice recorder app: warm cream palette shared with the clock/desk pages
+// (same tokens as kClock*), orange accent for the record / play keys.
+constexpr uint32_t kRecBg = 0xFFEADB;
+constexpr uint32_t kRecCard = 0xFFFCF7;
+constexpr uint32_t kRecCardHi = 0xFFE6D2;
+constexpr uint32_t kRecLine = 0xF3D8C4;
+constexpr uint32_t kRecText = 0x432A20;
+constexpr uint32_t kRecMuted = 0xA0745C;
+constexpr uint32_t kRecAccent = 0xE25F22;
+constexpr uint32_t kRecAccentDeep = 0xC94E17;
+constexpr uint32_t kRecDangerBg = 0xFFD8CC;
+constexpr uint32_t kRecDangerText = 0xB3411F;
+constexpr uint32_t kRecDangerRim = 0xF0B9A4;
+constexpr uint32_t kRecDangerSide = 0xE8A48C;
+constexpr uint32_t kRecHint = 0xE7B392;
+constexpr int kRecDetailTrackW = 184;
+constexpr int kRecRowH = 39;
 constexpr int kRecListY = 52;
 constexpr int kRecListViewH = 120;  // below header+storage line; ends at y=172
 constexpr int kRecTapSlopPx = 12;
-constexpr int kRecWaveBaseY = 142;
-constexpr int kRecWaveMaxH = 40;
+constexpr int kRecWaveCenterY = 116;
+constexpr int kRecWaveMaxH = 34;
 
 // Album / desk standee. The photo is shown edge to edge on a black canvas;
 // a small dark pill ("3 / 12") appears on entry and on tap, then fades out of
@@ -275,6 +278,10 @@ constexpr bool kEnableUiAnim = true;
 constexpr int kPressDownMs = 70;      // face flatten time on touch-down
 constexpr int kPressUpMs = 130;       // bounce back on release / cancel
 constexpr int kOpenDelayMs = 110;     // bounce time before the app opens
+// Desk stage channels (P4): hold the stage to open the channel picker.
+constexpr uint32_t kStageLongPressMs = 1500;  // 1.5 s hold opens the picker
+constexpr int kStageLongSlopPx = 14;          // finger drift allowed while holding
+constexpr uint32_t kStageBarAutoHideMs = 5000;  // picker auto-dismiss
 // Chinese weekday names for the clock face / alarm pages (glyphs come from
 // rec_ui_14, the only font carrying the full common-hanzi set).
 const char* const kWeekdaysCn[7] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
@@ -294,8 +301,16 @@ const char* const kAlarmRepeatNames[3] = {"仅一次", "每天", "工作日"};
 //   stretches into a pencil-thin tongue along the wall. A ring is constrained
 //   directly instead -- area and outline -- so it cannot do either, and it runs in
 //   a fraction of the time with no stability limits at all.
+// Puddle colours on the warm cream card: soft teal, deep at the outline and
+// pale in the body so the water still reads as water without fighting the orange.
+constexpr uint32_t kWaterEdgeRgb = 0x307D76;
+constexpr uint32_t kWaterLightRgb = 0xAAE4DD;
+
+// Pomo break phase accent: muted warm green that sits beside the orange.
+constexpr uint32_t kPomoBreak = 0x52A37E;
+
 constexpr int kWaterCanvasSize = 160;
-constexpr int kWaterCanvasY = 56;
+constexpr int kWaterCanvasY = 54;
 constexpr int kWaterGrid = 60;
 
 // C2 tuning (measured offline, then on the board). Larger footprint for a
@@ -386,6 +401,7 @@ enum InputAction {
     kActAlarmSnooze,
     kActOpenPomo,
     kActOpenWater,
+    kActWaterReset,
     kActOpenAlbum,
     kActOpenRecorder,
     kActRecRecord,
@@ -438,11 +454,12 @@ lv_obj_t* AddSwipeUpLayer(lv_obj_t* screen, uint32_t hint_color = kHintColor) {
 // font whose character list contains '+' (U+002B) but not '-' (U+002D), so a
 // label holding "-" renders as nothing at all -- an invisible button. Drawing
 // the glyph keeps the two buttons symmetric and immune to the font subset.
-lv_obj_t* CreateBar(lv_obj_t* parent, int w, int h, int y_ofs) {
+lv_obj_t* CreateBar(lv_obj_t* parent, int w, int h, int y_ofs,
+                    uint32_t color = kTextColor) {
     lv_obj_t* bar = lv_obj_create(parent);
     lv_obj_set_size(bar, w, h);
     lv_obj_set_style_radius(bar, (h < w ? h : w) / 2, 0);
-    lv_obj_set_style_bg_color(bar, lv_color_hex(kTextColor), 0);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(color), 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(bar, 0, 0);
     lv_obj_set_style_shadow_width(bar, 0, 0);
@@ -481,6 +498,117 @@ lv_obj_t* MakeRimBox(lv_obj_t* parent, int x, int y, int w, int h, int radius,
     lv_obj_set_style_border_width(obj, 1, 0);
     lv_obj_set_style_border_color(obj, lv_color_hex(rim), 0);
     return obj;
+}
+
+// Rounded card with a deep "side" peeking out below (the clock template look).
+// The side is created first so it sits behind the face; side_px <= 0 skips it.
+lv_obj_t* MakeRaisedBox(lv_obj_t* parent, int x, int y, int w, int h, int radius,
+                        uint32_t face, uint32_t rim, uint32_t side, int side_px = 3) {
+    if (side_px > 0) {
+        MakeBox(parent, x, y + side_px, w, h, radius, side);
+    }
+    return MakeRimBox(parent, x, y, w, h, radius, face, rim);
+}
+
+// Round raised key: circle face with a rim and a deep side below.
+lv_obj_t* MakeRaisedDisc(lv_obj_t* parent, int x, int y, int size, uint32_t face,
+                         uint32_t rim, uint32_t side, int side_px = 3) {
+    if (side_px > 0) {
+        MakeBox(parent, x, y + side_px, size, size, LV_RADIUS_CIRCLE, side);
+    }
+    return MakeRimBox(parent, x, y, size, size, LV_RADIUS_CIRCLE, face, rim);
+}
+
+// Top-bar water shortcut: a small orange teardrop baked once into a 20x24
+// RGB565 canvas (bulb + cone to an apex, 1.6px deep side, soft glint). The
+// returned 24x24 container keeps the old pill's spot and tap hotspot.
+lv_obj_t* MakeDropButton(lv_obj_t* parent, int x, int y) {
+    constexpr int kW = 20;
+    constexpr int kH = 24;
+    static uint16_t drop_buf[kW * kH];
+    const float cx = 10.0f;
+    const float r = 8.0f;
+    const float apex_y = 1.0f;
+    const float cy = 23.0f - r;  // bulb bottom sits on the last pixel row
+    // Tangent points on the bulb from the apex, so the cone blends smoothly
+    // into the circle: angle from straight-up = acos(r / D).
+    const float D = cy - apex_y;
+    const float phi = acosf(std::min(1.0f, r / D));
+    const float tx = r * sinf(phi);
+    const float ty = -r * cosf(phi);  // relative to bulb centre
+    const float cone_y1 = cy + ty;
+    const float cone_slope = tx / (cone_y1 - apex_y);
+
+    auto inside = [&](float px, float py) -> bool {
+        const float dx = px - cx;
+        const float dy = py - cy;
+        if (dx * dx + dy * dy <= r * r) {
+            return true;
+        }
+        if (py >= apex_y && py <= cone_y1) {
+            return fabsf(dx) <= (py - apex_y) * cone_slope;
+        }
+        return false;
+    };
+
+    const float bg_r = 255.0f, bg_g = 234.0f, bg_b = 219.0f;      // kClockBg
+    const float ac_r = 226.0f, ac_g = 95.0f, ac_b = 34.0f;       // kClockAccent
+    const float dp_r = 201.0f, dp_g = 78.0f, dp_b = 23.0f;       // kClockAccentDeep
+    const float hl_r = 255.0f, hl_g = 248.0f, hl_b = 240.0f;
+    const float side_dy = 1.6f;
+    const float hx = cx - 2.4f;
+    const float hy = cy - 0.4f;
+
+    for (int py = 0; py < kH; ++py) {
+        for (int px = 0; px < kW; ++px) {
+            int cov_main = 0;
+            int cov_side = 0;
+            for (int sy = 0; sy < 4; ++sy) {
+                for (int sx = 0; sx < 4; ++sx) {
+                    const float fx = px + (sx + 0.5f) * 0.25f;
+                    const float fy = py + (sy + 0.5f) * 0.25f;
+                    if (inside(fx, fy)) ++cov_main;
+                    if (inside(fx, fy - side_dy)) ++cov_side;
+                }
+            }
+            const float am = cov_main * (1.0f / 16.0f);
+            const float as = cov_side * (1.0f / 16.0f);
+            float cr = bg_r, cg = bg_g, cb = bg_b;
+            if (as > 0.0f) {
+                cr += (dp_r - cr) * as;
+                cg += (dp_g - cg) * as;
+                cb += (dp_b - cb) * as;
+            }
+            if (am > 0.0f) {
+                cr += (ac_r - cr) * am;
+                cg += (ac_g - cg) * am;
+                cb += (ac_b - cb) * am;
+            }
+            // Small soft glint in the upper-left of the bulb.
+            const float gdx = (px + 0.5f - hx) / 1.5f;
+            const float gdy = (py + 0.5f - hy) / 2.6f;
+            float gh = 1.0f - (gdx * gdx + gdy * gdy);
+            if (gh > 0.0f) {
+                const float a = 0.45f * gh * am;
+                cr += (hl_r - cr) * a;
+                cg += (hl_g - cg) * a;
+                cb += (hl_b - cb) * a;
+            }
+            uint16_t r5 = static_cast<uint16_t>(std::clamp(static_cast<int>(cr + 0.5f), 0, 255) >> 3);
+            uint16_t g6 = static_cast<uint16_t>(std::clamp(static_cast<int>(cg + 0.5f), 0, 255) >> 2);
+            uint16_t b5 = static_cast<uint16_t>(std::clamp(static_cast<int>(cb + 0.5f), 0, 255) >> 3);
+            drop_buf[py * kW + px] = static_cast<uint16_t>((r5 << 11) | (g6 << 5) | b5);
+        }
+    }
+
+    lv_obj_t* btn = MakeBox(parent, x, y, 24, 24, 0, kClockBg);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
+    lv_obj_t* canvas = lv_canvas_create(btn);
+    lv_canvas_set_buffer(canvas, drop_buf, kW, kH, LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_pos(canvas, 2, 0);
+    lv_obj_remove_flag(canvas, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(canvas, LV_OBJ_FLAG_SCROLLABLE);
+    return btn;
 }
 
 // Transparent, non-clickable container that clips its children (half-card
@@ -878,9 +1006,9 @@ void HomeUI::BuildDesk() {
     lv_obj_set_pos(launcher_date_, 62, 3);
     lv_obj_remove_flag(launcher_date_, LV_OBJ_FLAG_CLICKABLE);
 
-    desk_water_ = MakeRimBox(launcher_screen_, 200, 3, 24, 24, 12, kClockPillBg,
-                             kClockPillRim);
-    MakeCenteredLabel(desk_water_, "水", &rec_ui_14, kClockAccent);
+    // Water shortcut: orange teardrop button in the top-right (same spot and
+    // tap area as the old round "水" pill).
+    desk_water_ = MakeDropButton(launcher_screen_, 200, 3);
     RegisterHotspot(desk_water_, kActOpenWater, Page::kLauncher, 0, 8, 4);
 
     // Conversation status capsule: takes the water shortcut's spot in the top
@@ -891,9 +1019,20 @@ void HomeUI::BuildDesk() {
                                             kClockAccent);
     lv_obj_add_flag(desk_ai_pill_, LV_OBJ_FLAG_HIDDEN);
 
-    // Stage (eyes channel) + the one-line bubble under it.
+    // Stage (eyes / pixel theme channel) + the one-line bubble under it.
     stage_ = new StageManager();
     stage_->Build(launcher_screen_, 12, 30, 216, 122);
+
+    // Restore the stage channel chosen before the reboot. Builds with the old
+    // photo channel stored 1 for photo and 2 for the theme; with the photo
+    // channel removed, any non-zero value now means the pixel theme.
+    {
+        Settings settings("desk", false);
+        const int saved_ch = settings.GetInt("stage_ch", StageManager::kChannelEyes);
+        if (saved_ch != StageManager::kChannelEyes) {
+            stage_->SetChannel(StageManager::kChannelTheme);
+        }
+    }
 
     // 4-key dock: 时间 / 专注 / 便签 / 回忆. Each key is a cream face with a
     // 2px deep side below, flattening onto it while pressed (like the old tiles).
@@ -908,6 +1047,22 @@ void HomeUI::BuildDesk() {
         {kActOpenRecorder, MATERIAL_SYMBOLS_MIC, "便签"},
         {kActOpenAlbum, MATERIAL_SYMBOLS_IMAGE, "回忆"},
     };
+    // All four keys share the cream face, but each carries a soft tinted
+    // circle behind its icon (orange / coral / mint / butter) so the dock
+    // reads as four distinct apps without any of them looking "selected".
+    // Pressing a key still flattens it onto its deep side.
+    const uint32_t kDockBadgeBg[kDockKeyCount] = {
+        0xFBE1CD,  // 时间: soft apricot
+        0xF8DBD3,  // 专注: soft coral
+        0xD9EDE1,  // 便签: soft mint
+        0xF7E6BF,  // 回忆: soft butter
+    };
+    const uint32_t kDockBadgeInk[kDockKeyCount] = {
+        0xE25F22,  // kClockAccent
+        0xD5573C,  // tomato coral
+        0x3F8F6A,  // tea green
+        0xB37A20,  // caramel amber
+    };
     for (int i = 0; i < kDockKeyCount; ++i) {
         DockKey& k = dock_keys_[i];
         const int x = kDeskDockX0 + i * (kDeskDockW + kDeskDockGap);
@@ -916,33 +1071,28 @@ void HomeUI::BuildDesk() {
         k.action = defs[i].action;
         k.base = MakeBox(launcher_screen_, x, kDeskDockY + 2, kDeskDockW,
                          kDeskDockH, 12, kClockCardSide);
-        const bool on = (i == 0);  // the desk itself is the "time" key
         k.face = MakeRimBox(launcher_screen_, x, kDeskDockY, kDeskDockW, kDeskDockH,
-                            12, on ? kClockPillBg : kClockCardFace,
-                            on ? kDockOnRim : kClockCardRim);
-        const uint32_t ink = on ? kClockPillText : kClockInk;
-        k.icon = lv_label_create(k.face);
+                            12, kClockCardFace, kClockCardRim);
+
+        // 24px tinted disc (0..24 within the 50px face) holding the 20px glyph.
+        lv_obj_t* badge = MakeBox(k.face, 13, 3, 24, 24, LV_RADIUS_CIRCLE,
+                                  kDockBadgeBg[i]);
+        k.icon = lv_label_create(badge);
         lv_label_set_text(k.icon, defs[i].icon);
         lv_obj_set_style_text_font(k.icon, &font_material_symbols_20_4, 0);
-        lv_obj_set_style_text_color(k.icon, lv_color_hex(on ? kClockAccent : kClockInk), 0);
-        lv_obj_set_width(k.icon, kDeskDockW - 2);
-        lv_obj_set_style_text_align(k.icon, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_pos(k.icon, 0, 2);
+        lv_obj_set_style_text_color(k.icon, lv_color_hex(kDockBadgeInk[i]), 0);
+        lv_obj_center(k.icon);
         lv_obj_remove_flag(k.icon, LV_OBJ_FLAG_CLICKABLE);
 
         k.label = lv_label_create(k.face);
         lv_label_set_text(k.label, defs[i].label);
         lv_obj_set_style_text_font(k.label, &rec_ui_14, 0);
-        lv_obj_set_style_text_color(k.label, lv_color_hex(ink), 0);
+        lv_obj_set_style_text_color(k.label, lv_color_hex(kClockInk), 0);
         lv_obj_set_width(k.label, kDeskDockW - 2);
         lv_obj_set_style_text_align(k.label, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_pos(k.label, 0, 22);
+        lv_obj_set_pos(k.label, 0, 28);
         lv_obj_remove_flag(k.label, LV_OBJ_FLAG_CLICKABLE);
 
-        k.bar = MakeBox(k.face, 17, 42, 16, 3, 1, kClockAccent);
-        if (!on) {
-            lv_obj_add_flag(k.bar, LV_OBJ_FLAG_HIDDEN);
-        }
         RegisterHotspot(k.face, defs[i].action, Page::kLauncher, 0, 0, 0);
     }
 
@@ -1168,6 +1318,90 @@ bool HomeUI::DeskHitStage(int x, int y) const {
     return x >= 12 && x <= 228 && y >= 30 && y <= 152;
 }
 
+// ---- desk stage channels: long-press picker -------------------------------
+
+void HomeUI::StopStageLongPress() {
+    if (stage_long_timer_ != nullptr) {
+        lv_timer_delete(stage_long_timer_);
+        stage_long_timer_ = nullptr;
+    }
+}
+
+void HomeUI::StopStageBarHideTimer() {
+    if (stage_bar_hide_timer_ != nullptr) {
+        lv_timer_delete(stage_bar_hide_timer_);
+        stage_bar_hide_timer_ = nullptr;
+    }
+}
+
+void HomeUI::HideStageBarLocked() {
+    StopStageBarHideTimer();
+    stage_bar_pressed_ = -1;
+    stage_bar_dismiss_ = false;
+    if (stage_ != nullptr && stage_->channel_bar_visible()) {
+        stage_->ShowChannelBar(false);
+    }
+}
+
+void HomeUI::OnStageLongPress(lv_timer_t* timer) {
+    (void)timer;
+    HomeUI& self = GetInstance();
+    self.stage_long_timer_ = nullptr;
+    if (self.active_page_ != Page::kLauncher || self.desk_ai_ || self.stage_ == nullptr) {
+        return;
+    }
+    self.stage_long_fired_ = true;
+    self.stage_->ShowChannelBar(true);
+    self.StopStageBarHideTimer();
+    self.stage_bar_hide_timer_ = lv_timer_create(OnStageBarHide, kStageBarAutoHideMs, &self);
+    if (self.stage_bar_hide_timer_ != nullptr) {
+        lv_timer_set_repeat_count(self.stage_bar_hide_timer_, 1);
+    }
+}
+
+void HomeUI::OnStageBarHide(lv_timer_t* timer) {
+    (void)timer;
+    HomeUI& self = GetInstance();
+    self.stage_bar_hide_timer_ = nullptr;
+    if (self.active_page_ == Page::kLauncher && self.stage_ != nullptr) {
+        self.stage_->ShowChannelBar(false);
+    }
+    self.stage_bar_pressed_ = -1;
+    self.stage_bar_dismiss_ = false;
+}
+
+void HomeUI::SelectStageChannelLocked(int channel) {
+    if (stage_ == nullptr) {
+        return;
+    }
+    const uint8_t prev = stage_->channel();
+    stage_->SetChannel(static_cast<uint8_t>(channel));
+    HideStageBarLocked();
+    SaveStageStateLocked();
+    if (prev != stage_->channel()) {
+        if (stage_->channel() == StageManager::kChannelTheme) {
+            stage_->Emit(StageManager::kPriNormal, "看看小猫～", 1800, "happy");
+        } else {
+            stage_->Emit(StageManager::kPriNormal, "回来啦～", 1800, "happy");
+        }
+    }
+}
+
+void HomeUI::TapStageLocked() {
+    if (stage_ == nullptr) {
+        return;
+    }
+    stage_->Poke();
+}
+
+void HomeUI::SaveStageStateLocked() {
+    if (stage_ == nullptr) {
+        return;
+    }
+    Settings settings("desk", true);
+    settings.SetInt("stage_ch", stage_->channel());
+}
+
 // Refreshes the desk top-bar time/date. Called while the desk is visible (and
 // once when it is shown), never while hidden. The minute/day caches keep the
 // one-second tick from touching the labels unless the text actually changes.
@@ -1205,6 +1439,8 @@ void HomeUI::ShowAiLocked() {
     if (desk_ai_ && active_page_ == Page::kLauncher) {
         return;  // already on the desk in AI mode
     }
+    StopStageLongPress();
+    HideStageBarLocked();
     desk_ai_ = true;
     if (active_page_ != Page::kLauncher) {
         // Any app page gives way to the desk so the stage can answer.
@@ -1630,6 +1866,9 @@ void HomeUI::HandleGlobalPress(int x, int y) {
     touch_down_x_ = x;
     touch_down_y_ = y;
     touch_down_valid_ = true;
+    if (active_page_ != Page::kLauncher && stage_ != nullptr && stage_->channel_bar_visible()) {
+        HideStageBarLocked();  // a press on another page drops a stale picker
+    }
     if (active_page_ == Page::kWater) {
         StirWater(x, y);
     } else if (active_page_ == Page::kLauncher) {
@@ -1644,12 +1883,30 @@ void HomeUI::HandleGlobalPress(int x, int y) {
             SetDockKeyPressed(key, false);
         }
         stage_pressed_ = false;
+        // Channel picker is open: this press picks a pill or dismisses the bar.
+        if (stage_ != nullptr && stage_->channel_bar_visible()) {
+            StopStageLongPress();
+            StopStageBarHideTimer();
+            stage_bar_dismiss_ = true;
+            stage_bar_pressed_ = stage_->ChannelBarHit(x, y);
+            return;
+        }
         const int dock_key = DockKeyAt(x, y);
         if (dock_key >= 0) {
             dock_pressed_key_ = dock_key;
             SetDockKeyPressed(dock_key, true);
         } else if (DeskHitStage(x, y)) {
             stage_pressed_ = true;
+            // Hold the stage to open the channel picker (not during a dialogue,
+            // where the stage belongs to the assistant).
+            if (stage_ != nullptr && !desk_ai_) {
+                StopStageLongPress();
+                stage_long_fired_ = false;
+                stage_long_timer_ = lv_timer_create(OnStageLongPress, kStageLongPressMs, this);
+                if (stage_long_timer_ != nullptr) {
+                    lv_timer_set_repeat_count(stage_long_timer_, 1);
+                }
+            }
         }
     } else if (active_page_ == Page::kRecorderList && rec_list_view_ != nullptr) {
         rec_list_scroll_base_ = lv_obj_get_scroll_y(rec_list_view_);
@@ -1701,6 +1958,14 @@ void HomeUI::HandleGlobalMove(int x, int y) {
         const int dy = y - touch_down_y_;
         if (dx * dx + dy * dy > kAlarmHoldSlopPx * kAlarmHoldSlopPx) {
             StopAlarmHold();  // finger slid off the stepper: cancel the hold
+        }
+    }
+    // Holding the stage: sliding the finger cancels the channel picker.
+    if (active_page_ == Page::kLauncher && stage_pressed_ && stage_long_timer_ != nullptr) {
+        const int dx = x - touch_down_x_;
+        const int dy = y - touch_down_y_;
+        if (dx * dx + dy * dy > kStageLongSlopPx * kStageLongSlopPx) {
+            StopStageLongPress();
         }
     }
     if (active_page_ == Page::kLauncher && (dock_pressed_key_ >= 0 || stage_pressed_)) {
@@ -1800,13 +2065,31 @@ void HomeUI::HandleGlobalRelease(int x, int y) {
     // plays its bounce and then opens the app after kOpenDelayMs. Touches that
     // hit neither fall through to the generic hotspot path below (water pill).
     if (active_page_ == Page::kLauncher) {
+        // Channel picker: a tap on a pill selects it; anywhere else dismisses.
+        if (stage_bar_dismiss_) {
+            const int hit = stage_bar_pressed_;
+            stage_bar_dismiss_ = false;
+            stage_bar_pressed_ = -1;
+            if (hit >= 0 && stage_ != nullptr && stage_->channel_bar_visible() &&
+                stage_->ChannelBarHit(x, y) == hit) {
+                SelectStageChannelLocked(hit);
+            } else {
+                HideStageBarLocked();
+            }
+            return;
+        }
         const int dx = x - touch_down_x_;
         const int dy = y - touch_down_y_;
         const bool tap_ok = dx * dx + dy * dy <= kDockTapSlopPx * kDockTapSlopPx;
         if (stage_pressed_) {
+            StopStageLongPress();
             stage_pressed_ = false;
+            if (stage_long_fired_) {
+                stage_long_fired_ = false;  // the hold opened the picker; swallow the release
+                return;
+            }
             if (tap_ok && stage_ != nullptr) {
-                stage_->Poke();
+                TapStageLocked();
             }
             return;
         }
@@ -2091,6 +2374,11 @@ void HomeUI::DispatchHotspot(int action, int data) {
         case kActOpenWater:
             ShowWaterLocked();
             break;
+        case kActWaterReset:
+            if (active_page_ == Page::kWater) {
+                ResetWater();
+            }
+            break;
         case kActOpenAlbum:
             ShowAlbumLocked();
             break;
@@ -2310,7 +2598,7 @@ void HomeUI::BuildAlarms() {
                                   kAlarmWarn, 150, 9);
 
     // "+" add button, top-right: orange disc with two white bars.
-    lv_obj_t* add_btn = MakeBox(alarm_list_screen_, 198, 2, 30, 30, 15, kClockAccent);
+    lv_obj_t* add_btn = MakeBox(alarm_list_screen_, 198, 1, 30, 30, 15, kClockAccent);
     MakeBox(add_btn, 8, 14, 14, 2, 1, 0xFFFFFF);
     MakeBox(add_btn, 14, 8, 2, 14, 1, 0xFFFFFF);
     RegisterHotspot(add_btn, kActAlarmAdd, Page::kAlarmList, 0, 8, 6);
@@ -2888,129 +3176,152 @@ void HomeUI::BuildPomodoro() {
     LoadDurations();
 
     pomo_screen_ = CreateScreen();
+    lv_obj_set_style_bg_color(pomo_screen_, lv_color_hex(kClockBg), 0);
     lv_obj_set_style_text_font(pomo_screen_, &pomo_ui_12, 0);
 
     pomo_eyes_ = new MiniEyesBar();
-    pomo_eyes_->Build(pomo_screen_, kTextColor, kBgColor, kCardBorderColor);
+    pomo_eyes_->Build(pomo_screen_, kClockInk, kClockBg, kClockCardRim);
 
     // Title in the 32px mini-eyes header (rec_ui_14 covers the shared hanzi).
     lv_obj_t* title = lv_label_create(pomo_screen_);
     lv_label_set_text(title, "专注");
     lv_obj_set_style_text_font(title, &rec_ui_14, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(kTextColor), 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(kClockInk), 0);
     lv_obj_align(title, LV_ALIGN_TOP_LEFT, 14, 9);
 
-    // Settings pill, top-right. Explicitly raised to the top so nothing
-    // (label/arc) can intercept its clicks.
+    // Settings pill, top-right (cream face, rim, 2px deep side underneath).
+    // Kept inside the 32px header band (y 3..27, side to 29) so it stays
+    // clear of the MiniEyesBar divider at y=31 and of the disc below (y=34).
+    MakeBox(pomo_screen_, 180, 5, 46, 24, 12, kClockCardSide);
     lv_obj_t* settings_btn = lv_btn_create(pomo_screen_);
-    lv_obj_set_size(settings_btn, 46, 26);
-    lv_obj_set_style_radius(settings_btn, 13, 0);
-    lv_obj_set_style_bg_color(settings_btn, lv_color_hex(kCardColor), 0);
+    lv_obj_set_size(settings_btn, 46, 24);
+    lv_obj_set_style_radius(settings_btn, 12, 0);
+    lv_obj_set_style_bg_color(settings_btn, lv_color_hex(kClockCardFace), 0);
     lv_obj_set_style_border_width(settings_btn, 1, 0);
-    lv_obj_set_style_border_color(settings_btn, lv_color_hex(kCardBorderColor), 0);
+    lv_obj_set_style_border_color(settings_btn, lv_color_hex(kClockCardRim), 0);
     lv_obj_set_style_pad_all(settings_btn, 0, 0);
     // Enlarge the invisible hit area so the small pill is easy to tap.
-    lv_obj_align(settings_btn, LV_ALIGN_TOP_RIGHT, -14, 7);
-    RegisterHotspot(settings_btn, kActPomoSettings, Page::kPomodoro, 0, 12, 14);
+    lv_obj_align(settings_btn, LV_ALIGN_TOP_RIGHT, -14, 3);
+    RegisterHotspot(settings_btn, kActPomoSettings, Page::kPomodoro, 0, 10, 6);
     lv_obj_t* settings_label = lv_label_create(settings_btn);
     lv_label_set_text(settings_label, "设置");
     lv_obj_set_style_text_font(settings_label, &pomo_ui_12, 0);
-    lv_obj_set_style_text_color(settings_label, lv_color_hex(kTextColor), 0);
+    lv_obj_set_style_text_color(settings_label, lv_color_hex(kClockInk), 0);
     lv_obj_center(settings_label);
 
-    // Arc ring. Use NORMAL mode over a 270-degree sweep with a fixed 0..100
-    // percentage range. REVERSE + full 0..360 sweep made the indicator angle
-    // collapse (360 == 0), so the ring never appeared to move.
+    // Round cream card disc at the centre, with a deep side below. The progress
+    // ring sits inside it (270-degree sweep, NORMAL mode, 0..100 range).
+    MakeBox(pomo_screen_, 52, 37, 136, 136, LV_RADIUS_CIRCLE, kClockCardSide);
+    MakeRimBox(pomo_screen_, 52, 34, 136, 136, LV_RADIUS_CIRCLE,
+               kClockCardFace, kClockCardRim);
+
     pomo_arc_ = lv_arc_create(pomo_screen_);
-    lv_obj_set_size(pomo_arc_, 146, 146);
-    lv_obj_align(pomo_arc_, LV_ALIGN_CENTER, 0, -4);
+    lv_obj_set_size(pomo_arc_, 120, 120);
+    lv_obj_align(pomo_arc_, LV_ALIGN_CENTER, 0, -18);
     lv_arc_set_range(pomo_arc_, 0, 100);
     lv_arc_set_bg_angles(pomo_arc_, 135, 405);
     lv_arc_set_mode(pomo_arc_, LV_ARC_MODE_NORMAL);
     lv_arc_set_value(pomo_arc_, 100);
     lv_obj_remove_style(pomo_arc_, nullptr, LV_PART_KNOB);
     lv_obj_remove_flag(pomo_arc_, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_arc_width(pomo_arc_, 8, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(pomo_arc_, lv_color_hex(kRingColor), LV_PART_MAIN);
-    lv_obj_set_style_arc_width(pomo_arc_, 8, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(pomo_arc_, lv_color_hex(kAccentRed), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(pomo_arc_, 9, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(pomo_arc_, lv_color_hex(kClockCardRim), LV_PART_MAIN);
+    lv_obj_set_style_arc_width(pomo_arc_, 9, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(pomo_arc_, lv_color_hex(kClockAccent), LV_PART_INDICATOR);
     lv_obj_set_style_arc_rounded(pomo_arc_, true, LV_PART_INDICATOR);
     lv_obj_set_style_pad_all(pomo_arc_, 0, 0);
 
-    // Big time label centered in ring (digits use the board font).
+    // Big time label centred inside the disc (digits use the board font).
     pomo_time_ = lv_label_create(pomo_screen_);
     lv_label_set_text(pomo_time_, "25:00");
     lv_obj_set_style_text_font(pomo_time_, &font_noto_sans_basic_30_4, 0);
-    lv_obj_set_style_text_color(pomo_time_, lv_color_hex(kTextColor), 0);
-    lv_obj_align(pomo_time_, LV_ALIGN_CENTER, 0, -16);
+    lv_obj_set_style_text_color(pomo_time_, lv_color_hex(kClockInk), 0);
+    lv_obj_align(pomo_time_, LV_ALIGN_CENTER, 0, -32);
 
-    pomo_phase_ = lv_label_create(pomo_screen_);
-    lv_label_set_text(pomo_phase_, "专注 · 第 1/4 轮");
+    // Phase pill below the time. Both sit inside the ring's inner circle
+    // (radius 51 around (120,102)): the pill is 88x18 at y 111..129, so its
+    // rounded corners stay clear of the 9px ring stroke on both sides.
+    lv_obj_t* phase_pill = MakeBox(pomo_screen_, 76, 111, 88, 18, 9, kClockPillBg);
+    pomo_phase_ = lv_label_create(phase_pill);
+    lv_label_set_text(pomo_phase_, "专注 1/4 轮");
     lv_obj_set_style_text_font(pomo_phase_, &pomo_ui_12, 0);
-    lv_obj_set_style_text_color(pomo_phase_, lv_color_hex(kSubtleColor), 0);
-    lv_obj_align(pomo_phase_, LV_ALIGN_CENTER, 0, 18);
+    lv_obj_set_style_text_color(pomo_phase_, lv_color_hex(kClockPillText), 0);
+    lv_obj_center(pomo_phase_);
 
-    // Control buttons row. Raised to the very top so every button is clickable.
-    struct BtnDef { const char* icon; uint32_t color; int action; };
-    BtnDef defs[3] = {
-        {MATERIAL_SYMBOLS_REFRESH, kSubtleColor, kActPomoReset},
-        {MATERIAL_SYMBOLS_PLAY_ARROW, kAccentRed, kActPomoToggle},
-        {MATERIAL_SYMBOLS_SKIP_NEXT, kSubtleColor, kActPomoSkip},
+    // Bottom round keys: reset / pause-play / skip. Cream keys with a rim and
+    // deep side; the primary key is orange with a deeper orange side.
+    struct BtnDef {
+        const char* icon;
+        int x, y, size;
+        uint32_t face, rim, side, icon_color;
+        int action;
     };
-    const int xs[3] = {-60, 0, 60};
+    const BtnDef defs[3] = {
+        {MATERIAL_SYMBOLS_REFRESH, 39, 180, 38, kClockCardFace, kClockCardRim,
+         kClockCardSide, kClockInk, kActPomoReset},
+        {MATERIAL_SYMBOLS_PLAY_ARROW, 95, 176, 50, kClockAccent, kClockAccent,
+         kClockAccentDeep, kClockCardFace, kActPomoToggle},
+        {MATERIAL_SYMBOLS_SKIP_NEXT, 163, 180, 38, kClockCardFace, kClockCardRim,
+         kClockCardSide, kClockInk, kActPomoSkip},
+    };
     for (int i = 0; i < 3; ++i) {
-        bool primary = (i == 1);
+        const BtnDef& d = defs[i];
+        MakeBox(pomo_screen_, d.x, d.y + 3, d.size, d.size, LV_RADIUS_CIRCLE, d.side);
         lv_obj_t* btn = lv_btn_create(pomo_screen_);
-        lv_obj_set_size(btn, primary ? 52 : 48, primary ? 52 : 48);
-        lv_obj_set_style_radius(btn, primary ? 26 : 24, 0);
-        lv_obj_set_style_bg_color(btn, lv_color_hex(defs[i].color), 0);
-        lv_obj_set_style_border_width(btn, 0, 0);
+        lv_obj_set_size(btn, d.size, d.size);
+        lv_obj_set_pos(btn, d.x, d.y);
+        lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(d.face), 0);
+        lv_obj_set_style_border_width(btn, 1, 0);
+        lv_obj_set_style_border_color(btn, lv_color_hex(d.rim), 0);
         lv_obj_set_style_pad_all(btn, 0, 0);
-        lv_obj_align(btn, LV_ALIGN_BOTTOM_MID, xs[i], -30);
-        // Big invisible margin: the visual button stays compact but is easy to hit.
-        RegisterHotspot(btn, defs[i].action, Page::kPomodoro, 0, 14, 14);
+        RegisterHotspot(btn, d.action, Page::kPomodoro, 0, 12, 12);
         lv_obj_t* icon = lv_label_create(btn);
-        lv_label_set_text(icon, defs[i].icon);
+        lv_label_set_text(icon, d.icon);
         lv_obj_set_style_text_font(icon, &font_material_symbols_20_4, 0);
-        lv_obj_set_style_text_color(icon, lv_color_hex(kCardColor), 0);
+        lv_obj_set_style_text_color(icon, lv_color_hex(d.icon_color), 0);
         lv_obj_center(icon);
         if (i == 1) pomo_toggle_icon_ = icon;
     }
 
     // Keep the settings pill above all siblings too.
     lv_obj_move_foreground(settings_btn);
-    AddSwipeUpLayer(pomo_screen_, kHintColorLight);
+    AddSwipeUpLayer(pomo_screen_, kHintPink);
     UpdatePomodoroUi();
 }
 
 void HomeUI::BuildPomoSettings() {
     pomo_settings_ = CreateScreen();
+    lv_obj_set_style_bg_color(pomo_settings_, lv_color_hex(kClockBg), 0);
     lv_obj_set_style_text_font(pomo_settings_, &pomo_ui_12, 0);
 
     pomo_settings_eyes_ = new MiniEyesBar();
-    pomo_settings_eyes_->Build(pomo_settings_, kTextColor, kBgColor, kCardBorderColor);
+    pomo_settings_eyes_->Build(pomo_settings_, kClockInk, kClockBg, kClockCardRim);
 
     lv_obj_t* title = lv_label_create(pomo_settings_);
     lv_label_set_text(title, "时长设置");
-    lv_obj_set_style_text_font(title, &pomo_ui_12, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(kTextColor), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 16, 11);
+    lv_obj_set_style_text_font(title, &rec_ui_14, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(kClockInk), 0);
+    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 16, 9);
 
+    // Orange "完成" pill with a deep side below, inside the 32px header band
+    // (y 3..27, side to 29) so it clears the divider at y=31.
+    MakeBox(pomo_settings_, 180, 5, 46, 24, 12, kClockAccentDeep);
     lv_obj_t* done_btn = lv_btn_create(pomo_settings_);
-    lv_obj_set_size(done_btn, 46, 26);
-    lv_obj_set_style_radius(done_btn, 13, 0);
-    lv_obj_set_style_bg_color(done_btn, lv_color_hex(kAccentRed), 0);
+    lv_obj_set_size(done_btn, 46, 24);
+    lv_obj_set_style_radius(done_btn, 12, 0);
+    lv_obj_set_style_bg_color(done_btn, lv_color_hex(kClockAccent), 0);
     lv_obj_set_style_border_width(done_btn, 0, 0);
     lv_obj_set_style_pad_all(done_btn, 0, 0);
-    lv_obj_align(done_btn, LV_ALIGN_TOP_RIGHT, -14, 7);
+    lv_obj_align(done_btn, LV_ALIGN_TOP_RIGHT, -14, 3);
     // Small vertical expansion only: a taller hit area here used to overlap the
     // top of the first row's "+" and win the nearest-centre tie-break, so taps
     // aimed at that button landed on 完成 and bounced back to the timer.
-    RegisterHotspot(done_btn, kActPomoDone, Page::kPomoSettings, 0, 12, 8);
+    RegisterHotspot(done_btn, kActPomoDone, Page::kPomoSettings, 0, 10, 6);
     lv_obj_t* done_label = lv_label_create(done_btn);
     lv_label_set_text(done_label, "完成");
     lv_obj_set_style_text_font(done_label, &pomo_ui_12, 0);
-    lv_obj_set_style_text_color(done_label, lv_color_hex(kCardColor), 0);
+    lv_obj_set_style_text_color(done_label, lv_color_hex(kClockCardFace), 0);
     lv_obj_center(done_label);
 
     // Row definitions: label, subtitle, which duration field (0..3).
@@ -3021,15 +3332,19 @@ void HomeUI::BuildPomoSettings() {
         {"长休息",   "第4轮后",  2},
         {"长休间隔", "几轮后长休", 3},
     };
-    const int ys[4] = {50, 96, 142, 188};
+    // 42px cards at 46px pitch: last card + side ends at y=222, clear of the
+    // swipe hint (230..234) and the first card clears the header pill.
+    const int ys[4] = {40, 86, 132, 178};
 
     for (int i = 0; i < 4; ++i) {
+        // Cream card with a 2px deep side beneath it.
+        MakeBox(pomo_settings_, 12, ys[i] + 2, 216, 42, 12, kClockCardSide);
         lv_obj_t* card = lv_obj_create(pomo_settings_);
-        lv_obj_set_size(card, 216, 44);
+        lv_obj_set_size(card, 216, 42);
         lv_obj_set_style_radius(card, 12, 0);
-        lv_obj_set_style_bg_color(card, lv_color_hex(kCardColor), 0);
+        lv_obj_set_style_bg_color(card, lv_color_hex(kClockCardFace), 0);
         lv_obj_set_style_border_width(card, 1, 0);
-        lv_obj_set_style_border_color(card, lv_color_hex(kCardBorderColor), 0);
+        lv_obj_set_style_border_color(card, lv_color_hex(kClockCardRim), 0);
         lv_obj_set_style_pad_all(card, 0, 0);
         lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
@@ -3038,59 +3353,57 @@ void HomeUI::BuildPomoSettings() {
         lv_obj_t* name = lv_label_create(card);
         lv_label_set_text(name, rows[i].name);
         lv_obj_set_style_text_font(name, &pomo_ui_12, 0);
-        lv_obj_set_style_text_color(name, lv_color_hex(kTextColor), 0);
+        lv_obj_set_style_text_color(name, lv_color_hex(kClockInk), 0);
         lv_obj_align(name, LV_ALIGN_LEFT_MID, 10, -8);
         lv_obj_remove_flag(name, LV_OBJ_FLAG_CLICKABLE);
 
         lv_obj_t* hint = lv_label_create(card);
         lv_label_set_text(hint, rows[i].hint);
         lv_obj_set_style_text_font(hint, &pomo_ui_12, 0);
-        lv_obj_set_style_text_color(hint, lv_color_hex(kSubtleColor), 0);
+        lv_obj_set_style_text_color(hint, lv_color_hex(kClockMuted), 0);
         lv_obj_align(hint, LV_ALIGN_LEFT_MID, 10, 9);
         lv_obj_remove_flag(hint, LV_OBJ_FLAG_CLICKABLE);
 
         // Row layout, left to right: name/hint, value, minus, plus.
         //   value right edge 139, minus 145..181, plus 185..221 (card is
-        //   12..228). The old layout put the value label's right edge at 194,
-        //   i.e. under the plus button, which clipped the unit character.
-        //   user_data encodes field*2 (minus) or field*2+1 (plus).
+        //   12..228). user_data encodes field*2 (minus) or field*2+1 (plus).
         const int step_inset = 6;
 
         lv_obj_t* minus = lv_btn_create(card);
         lv_obj_set_size(minus, 36, 36);
-        lv_obj_set_style_radius(minus, 12, 0);
-        lv_obj_set_style_bg_color(minus, lv_color_hex(kStepBtnColor), 0);
+        lv_obj_set_style_radius(minus, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(minus, lv_color_hex(kClockPillBg), 0);
         lv_obj_set_style_border_width(minus, 1, 0);
-        lv_obj_set_style_border_color(minus, lv_color_hex(kStepBtnBorderColor), 0);
+        lv_obj_set_style_border_color(minus, lv_color_hex(kClockPillRim), 0);
         lv_obj_set_style_pad_all(minus, 0, 0);
         lv_obj_align(minus, LV_ALIGN_RIGHT_MID, -(step_inset + 36 + 4), 0);
         RegisterHotspot(minus, kActPomoStep, Page::kPomoSettings, rows[i].field * 2, 10, 11);
-        CreateBar(minus, 14, 2, 0);
+        CreateBar(minus, 14, 2, 0, kClockPillText);
 
         pomo_setting_labels_[i] = lv_label_create(card);
         lv_obj_set_style_text_font(pomo_setting_labels_[i], &pomo_ui_12, 0);
-        lv_obj_set_style_text_color(pomo_setting_labels_[i], lv_color_hex(kTextColor), 0);
+        lv_obj_set_style_text_color(pomo_setting_labels_[i], lv_color_hex(kClockAccent), 0);
         lv_obj_align(pomo_setting_labels_[i], LV_ALIGN_RIGHT_MID, -88, 0);
         lv_obj_remove_flag(pomo_setting_labels_[i], LV_OBJ_FLAG_CLICKABLE);
 
         lv_obj_t* plus = lv_btn_create(card);
         lv_obj_set_size(plus, 36, 36);
-        lv_obj_set_style_radius(plus, 12, 0);
-        lv_obj_set_style_bg_color(plus, lv_color_hex(kStepBtnColor), 0);
+        lv_obj_set_style_radius(plus, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(plus, lv_color_hex(kClockPillBg), 0);
         lv_obj_set_style_border_width(plus, 1, 0);
-        lv_obj_set_style_border_color(plus, lv_color_hex(kStepBtnBorderColor), 0);
+        lv_obj_set_style_border_color(plus, lv_color_hex(kClockPillRim), 0);
         lv_obj_set_style_pad_all(plus, 0, 0);
         lv_obj_align(plus, LV_ALIGN_RIGHT_MID, -step_inset, 0);
         RegisterHotspot(plus, kActPomoStep, Page::kPomoSettings, rows[i].field * 2 + 1, 10, 11);
-        CreateBar(plus, 14, 2, 0);
-        CreateBar(plus, 2, 14, 0);
+        CreateBar(plus, 14, 2, 0, kClockPillText);
+        CreateBar(plus, 2, 14, 0, kClockPillText);
 
         lv_obj_move_foreground(plus);
         lv_obj_move_foreground(minus);
     }
 
     lv_obj_move_foreground(done_btn);
-    AddSwipeUpLayer(pomo_settings_, kHintColorLight);
+    AddSwipeUpLayer(pomo_settings_, kHintPink);
     UpdatePomoSettingsUi();
 }
 
@@ -3123,8 +3436,11 @@ void HomeUI::UpdatePomodoroUi() {
     lv_label_set_text(pomo_time_, buf);
 
     if (pomo_phase_ != nullptr) {
-        snprintf(buf, sizeof(buf), "%s · 第 %d/%d 轮", PhaseLabel(),
-                 std::max(1, pomo_completed_focus_ + 1), durations_.long_interval);
+        // Round within the current cycle; wrapping with % keeps the number
+        // from growing past long_interval (e.g. "5/4") and overflowing the pill.
+        const int interval = std::max(1, durations_.long_interval);
+        snprintf(buf, sizeof(buf), "%s %d/%d 轮", PhaseLabel(),
+                 pomo_completed_focus_ % interval + 1, interval);
         lv_label_set_text(pomo_phase_, buf);
     }
 
@@ -3141,7 +3457,7 @@ void HomeUI::UpdatePomodoroUi() {
         pct = std::clamp(pct, 0, 100);
         lv_arc_set_value(pomo_arc_, pct);
         uint32_t color = (pomo_phase_state_ == Phase::kFocus || pomo_phase_state_ == Phase::kIdle)
-                             ? kAccentRed : kAccentGreen;
+                             ? kClockAccent : kPomoBreak;
         lv_obj_set_style_arc_color(pomo_arc_, lv_color_hex(color), LV_PART_INDICATOR);
     }
 }
@@ -3381,7 +3697,7 @@ void HomeUI::BuildWater() {
     // Colour tables. Memo: the three channels are kept apart as bytes so the
     // per-pixel path is a table lookup plus integer adds -- unpacking RGB565 and
     // repacking it for every pixel was measurably slower.
-    water_bg_ = lv_color_to_u16(lv_color_hex(kCardColor));
+    water_bg_ = lv_color_to_u16(lv_color_hex(kClockCardFace));
     water_bg_r_ = static_cast<uint8_t>((water_bg_ >> 11) & 0x1F);
     water_bg_g_ = static_cast<uint8_t>((water_bg_ >> 5) & 0x3F);
     water_bg_b_ = static_cast<uint8_t>(water_bg_ & 0x1F);
@@ -3398,41 +3714,49 @@ void HomeUI::BuildWater() {
         // white card showing through plus the darker meniscus at the rim. The
         // previous mid-saturated body (74,170,226) was a flat opaque fill and
         // read as blue paint rather than liquid.
-        water_rlut_[i] = static_cast<uint8_t>(46.0f + (192.0f - 46.0f) * k);
-        water_glut_[i] = static_cast<uint8_t>(122.0f + (221.0f - 122.0f) * k);
-        water_blut_[i] = static_cast<uint8_t>(174.0f + (238.0f - 174.0f) * k);
+        water_rlut_[i] = static_cast<uint8_t>(48.0f + (170.0f - 48.0f) * k);
+        water_glut_[i] = static_cast<uint8_t>(125.0f + (228.0f - 125.0f) * k);
+        water_blut_[i] = static_cast<uint8_t>(118.0f + (221.0f - 118.0f) * k);
     }
 
     water_screen_ = CreateScreen();
+    lv_obj_set_style_bg_color(water_screen_, lv_color_hex(kClockBg), 0);
     lv_obj_set_style_text_font(water_screen_, &font_noto_sans_basic_20_4, 0);
 
     water_eyes_ = new MiniEyesBar();
-    water_eyes_->Build(water_screen_, kTextColor, kBgColor, kCardBorderColor);
+    water_eyes_->Build(water_screen_, kClockInk, kClockBg, kClockCardRim);
 
     lv_obj_t* title = lv_label_create(water_screen_);
     lv_label_set_text(title, "喝水");
     lv_obj_set_style_text_font(title, &rec_ui_14, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(kTextColor), 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(kClockInk), 0);
     lv_obj_align(title, LV_ALIGN_TOP_LEFT, 14, 9);
 
+    // Reset pill, top-right, same look as the other warm header pills; kept
+    // inside the 32px header band (y 3..27) so it clears the divider at y=31.
+    lv_obj_t* reset_btn = MakeRimBox(water_screen_, 180, 3, 46, 24, 12,
+                                     kClockCardFace, kClockCardRim);
+    MakeCenteredLabel(reset_btn, "重置", &rec_ui_14, kClockPillText);
+    RegisterHotspot(reset_btn, kActWaterReset, Page::kWater, 0, 6, 6);
+
     lv_obj_t* hint = lv_label_create(water_screen_);
-    lv_label_set_text(hint, "Tilt to flow  /  2 taps reset");
-    lv_obj_set_style_text_font(hint, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(hint, lv_color_hex(kSubtleColor), 0);
+    lv_label_set_text(hint, "倾斜机身 · 双击重置");
+    lv_obj_set_style_text_font(hint, &rec_ui_14, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(kClockMuted), 0);
     lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -2);
     lv_obj_remove_flag(hint, LV_OBJ_FLAG_CLICKABLE);
 
-    lv_obj_t* frame = lv_obj_create(water_screen_);
-    lv_obj_set_size(frame, kWaterCanvasSize + 8, kWaterCanvasSize + 8);
-    lv_obj_set_style_radius(frame, 12, 0);
-    lv_obj_set_style_bg_color(frame, lv_color_hex(kCardColor), 0);
-    lv_obj_set_style_bg_opa(frame, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(frame, 1, 0);
-    lv_obj_set_style_border_color(frame, lv_color_hex(kCardBorderColor), 0);
-    lv_obj_set_style_pad_all(frame, 0, 0);
-    lv_obj_align(frame, LV_ALIGN_TOP_MID, 0, kWaterCanvasY - 4);
-    lv_obj_remove_flag(frame, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
+    // Cream card with a deep side under it (same raised look as the clock).
+    const int frame_x = (240 - (kWaterCanvasSize + 8)) / 2;
+    const int frame_y = kWaterCanvasY - 4;
+    // Radius 13 keeps the square canvas corners tucked inside the rounded rim
+    // (the canvas sits 4px in, so any radius above 13 would let a corner poke
+    // out over the page background).
+    MakeBox(water_screen_, frame_x, frame_y + 2, kWaterCanvasSize + 8,
+            kWaterCanvasSize + 8, 13, kClockCardSide);
+    MakeRimBox(water_screen_, frame_x, frame_y,
+               kWaterCanvasSize + 8, kWaterCanvasSize + 8, 13,
+               kClockCardFace, kClockCardRim);
 
     water_canvas_ = lv_canvas_create(water_screen_);
     lv_obj_set_size(water_canvas_, kWaterCanvasSize, kWaterCanvasSize);
@@ -3446,7 +3770,7 @@ void HomeUI::BuildWater() {
     // (0,0). RenderWater refreshes water_ox_/water_oy_ under the display lock
     // every frame instead.
 
-    AddSwipeUpLayer(water_screen_, kHintColorLight);
+    AddSwipeUpLayer(water_screen_, kHintPink);
     ResetWater();
     RenderWater();
 }
@@ -4543,29 +4867,21 @@ lv_obj_t* RecLabel(lv_obj_t* parent, const char* text, uint32_t color) {
     return label;
 }
 
-lv_obj_t* RecRound(lv_obj_t* parent, int size, uint32_t color) {
-    lv_obj_t* obj = lv_obj_create(parent);
-    lv_obj_set_size(obj, size, size);
-    lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
-    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(obj, 0, 0);
-    lv_obj_set_style_shadow_width(obj, 0, 0);
-    lv_obj_set_style_outline_width(obj, 0, 0);
-    lv_obj_set_style_pad_all(obj, 0, 0);
-    lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
-    return obj;
-}
-
-lv_obj_t* RecPill(lv_obj_t* parent, int x, int y, int w, int h, uint32_t bg) {
+lv_obj_t* RecPill(lv_obj_t* parent, int x, int y, int w, int h, uint32_t bg,
+                  uint32_t rim = 0, uint32_t side = 0, int side_px = 2) {
+    if (side != 0 && side_px > 0) {
+        MakeBox(parent, x, y + side_px, w, h, h / 2, side);
+    }
     lv_obj_t* obj = lv_obj_create(parent);
     lv_obj_set_size(obj, w, h);
     lv_obj_set_pos(obj, x, y);
     lv_obj_set_style_radius(obj, h / 2, 0);
     lv_obj_set_style_bg_color(obj, lv_color_hex(bg), 0);
     lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(obj, 0, 0);
+    lv_obj_set_style_border_width(obj, rim != 0 ? 1 : 0, 0);
+    if (rim != 0) {
+        lv_obj_set_style_border_color(obj, lv_color_hex(rim), 0);
+    }
     lv_obj_set_style_shadow_width(obj, 0, 0);
     lv_obj_set_style_outline_width(obj, 0, 0);
     lv_obj_set_style_pad_all(obj, 0, 0);
@@ -4636,13 +4952,15 @@ void HomeUI::BuildRecorder() {
     lv_obj_remove_flag(rec_list_content_, LV_OBJ_FLAG_SCROLLABLE);
 
     for (int i = 0; i < kRecPoolRows; ++i) {
+        // Cream row card: small waveform badge on the left, name, duration.
         lv_obj_t* row = lv_obj_create(rec_list_content_);
-        lv_obj_set_size(row, 220, kRecRowH - 2);
+        lv_obj_set_size(row, 220, kRecRowH - 4);
         lv_obj_set_pos(row, 10, i * kRecRowH);
-        lv_obj_set_style_radius(row, 9, 0);
+        lv_obj_set_style_radius(row, 11, 0);
         lv_obj_set_style_bg_color(row, lv_color_hex(kRecCard), 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(row, 0, 0);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(kRecLine), 0);
         lv_obj_set_style_shadow_width(row, 0, 0);
         lv_obj_set_style_outline_width(row, 0, 0);
         lv_obj_set_style_pad_all(row, 0, 0);
@@ -4650,16 +4968,24 @@ void HomeUI::BuildRecorder() {
         lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(row, LV_OBJ_FLAG_HIDDEN);
 
+        lv_obj_t* badge = MakeBox(row, 6, (kRecRowH - 4 - 25) / 2, 25, 25,
+                                  LV_RADIUS_CIRCLE, kClockPillBg);
+        static const int kBadgeBars[3] = {8, 14, 10};
+        for (int b = 0; b < 3; ++b) {
+            MakeBox(badge, 5 + b * 5, (25 - kBadgeBars[b]) / 2, 4, kBadgeBars[b], 2,
+                    kRecAccent);
+        }
+
         lv_obj_t* name = RecLabel(row, "", kRecText);
-        lv_obj_set_pos(name, 9, 3);
-        lv_obj_set_width(name, 108);
+        lv_obj_set_width(name, 118);
         lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+        lv_obj_align(name, LV_ALIGN_LEFT_MID, 38, 0);
 
         lv_obj_t* meta = RecLabel(row, "", kRecMuted);
-        lv_obj_set_width(meta, 96);
+        lv_obj_set_width(meta, 58);
         lv_label_set_long_mode(meta, LV_LABEL_LONG_DOT);
         lv_obj_set_style_text_align(meta, LV_TEXT_ALIGN_RIGHT, 0);
-        lv_obj_set_pos(meta, 116, 3);
+        lv_obj_align(meta, LV_ALIGN_RIGHT_MID, -8, 0);
 
         rec_row_[i] = row;
         rec_row_name_[i] = name;
@@ -4673,18 +4999,19 @@ void HomeUI::BuildRecorder() {
     lv_obj_set_width(rec_empty_label_, 200);
     lv_obj_set_pos(rec_empty_label_, 20, 92);
 
-    rec_btn_record_ = RecRound(rec_list_screen_, 52, kRecAccent);
-    lv_obj_set_pos(rec_btn_record_, 176, 174);
+    // Orange record key with a deep side, cream mic glyph.
+    rec_btn_record_ = MakeRaisedDisc(rec_list_screen_, 176, 172, 52, kRecAccent,
+                                     kRecAccent, kRecAccentDeep);
     rec_btn_record_icon_ = lv_label_create(rec_btn_record_);
     lv_label_set_text(rec_btn_record_icon_, MATERIAL_SYMBOLS_MIC);
     lv_obj_set_style_text_font(rec_btn_record_icon_, &font_material_symbols_30_4, 0);
-    lv_obj_set_style_text_color(rec_btn_record_icon_, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_color(rec_btn_record_icon_, lv_color_hex(kRecCard), 0);
     lv_obj_center(rec_btn_record_icon_);
     lv_obj_remove_flag(rec_btn_record_icon_, LV_OBJ_FLAG_CLICKABLE);
     RegisterHotspot(rec_btn_record_, kActRecRecord, Page::kRecorderList, 0, 8, 8);
 
     rec_count_label_ = RecLabel(rec_list_screen_, "", kRecMuted);
-    lv_obj_set_pos(rec_count_label_, 14, 188);
+    lv_obj_set_pos(rec_count_label_, 14, 186);
     lv_obj_set_style_text_line_space(rec_count_label_, 2, 0);
     AddSwipeUpLayer(rec_list_screen_, kRecHint);
 
@@ -4696,41 +5023,36 @@ void HomeUI::BuildRecorder() {
     rec_rec_eyes_ = new MiniEyesBar();
     rec_rec_eyes_->Build(rec_rec_screen_, kRecText, kRecBg, kRecLine);
 
-    lv_obj_t* rec_title = RecLabel(rec_rec_screen_, "正在录音", kRecMuted);
+    lv_obj_t* rec_title = RecLabel(rec_rec_screen_, "正在录音", kRecText);
     lv_obj_set_pos(rec_title, 14, 9);
 
     rec_elapsed_label_ = lv_label_create(rec_rec_screen_);
     lv_label_set_text(rec_elapsed_label_, "00:00");
     lv_obj_set_style_text_font(rec_elapsed_label_, &font_noto_sans_basic_30_4, 0);
     lv_obj_set_style_text_color(rec_elapsed_label_, lv_color_hex(kRecText), 0);
-    lv_obj_align(rec_elapsed_label_, LV_ALIGN_TOP_MID, 0, 46);
+    lv_obj_align(rec_elapsed_label_, LV_ALIGN_TOP_MID, 0, 42);
     lv_obj_remove_flag(rec_elapsed_label_, LV_OBJ_FLAG_CLICKABLE);
 
+    // Cream card holding the live waveform.
+    MakeRaisedBox(rec_rec_screen_, 22, 88, 196, 58, 16, kRecCard, kRecLine,
+                  kClockCardSide, 3);
+
     for (int i = 0; i < kRecWaveBars; ++i) {
-        lv_obj_t* bar = lv_obj_create(rec_rec_screen_);
-        lv_obj_set_size(bar, 4, 4);
-        lv_obj_set_pos(bar, 42 + i * 8, kRecWaveBaseY - 4);
-        lv_obj_set_style_radius(bar, 2, 0);
-        lv_obj_set_style_bg_color(bar, lv_color_hex(kRecAccent), 0);
-        lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_width(bar, 0, 0);
-        lv_obj_set_style_shadow_width(bar, 0, 0);
-        lv_obj_set_style_outline_width(bar, 0, 0);
-        lv_obj_set_style_pad_all(bar, 0, 0);
-        lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t* bar = MakeBox(rec_rec_screen_, 57 + (i * 64) / 10,
+                                kRecWaveCenterY - 2, 4, 4, 2, kRecAccent);
         rec_wave_bar_[i] = bar;
     }
 
     lv_obj_t* stop_hint = RecLabel(rec_rec_screen_, "再点一下停止并保存", kRecMuted);
-    lv_obj_align(stop_hint, LV_ALIGN_TOP_MID, 0, 154);
+    lv_obj_align(stop_hint, LV_ALIGN_TOP_MID, 0, 152);
 
-    rec_stop_btn_ = RecRound(rec_rec_screen_, 56, kRecAccent);
-    lv_obj_set_pos(rec_stop_btn_, 92, 172);
+    // 52px key at y=172 (side to 227) keeps 3px clear of the swipe bar (230).
+    rec_stop_btn_ = MakeRaisedDisc(rec_rec_screen_, 94, 172, 52, kRecAccent,
+                                   kRecAccent, kRecAccentDeep);
     lv_obj_t* stop_icon = lv_label_create(rec_stop_btn_);
     lv_label_set_text(stop_icon, MATERIAL_SYMBOLS_STOP);
     lv_obj_set_style_text_font(stop_icon, &font_material_symbols_30_4, 0);
-    lv_obj_set_style_text_color(stop_icon, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_color(stop_icon, lv_color_hex(kRecCard), 0);
     lv_obj_center(stop_icon);
     lv_obj_remove_flag(stop_icon, LV_OBJ_FLAG_CLICKABLE);
     RegisterHotspot(rec_stop_btn_, kActRecStopRecord, Page::kRecorderRecording, 0, 10, 10);
@@ -4744,8 +5066,9 @@ void HomeUI::BuildRecorder() {
     rec_detail_eyes_ = new MiniEyesBar();
     rec_detail_eyes_->Build(rec_detail_screen_, kRecText, kRecBg, kRecLine);
 
-    lv_obj_t* back_btn = RecRound(rec_detail_screen_, 28, kRecCard);
-    lv_obj_set_pos(back_btn, 8, 2);
+    // y=1 so the 2px side box ends at row 30, above the divider at y=31.
+    lv_obj_t* back_btn = MakeRaisedDisc(rec_detail_screen_, 10, 1, 28, kRecCard,
+                                        kRecLine, kClockCardSide, 2);
     lv_obj_t* back_icon = lv_label_create(back_btn);
     lv_label_set_text(back_icon, MATERIAL_SYMBOLS_ARROW_BACK);
     lv_obj_set_style_text_font(back_icon, &font_material_symbols_20_4, 0);
@@ -4754,65 +5077,52 @@ void HomeUI::BuildRecorder() {
     lv_obj_remove_flag(back_icon, LV_OBJ_FLAG_CLICKABLE);
     RegisterHotspot(back_btn, kActRecBack, Page::kRecorderDetail, 0, 8, 8);
 
-    lv_obj_t* detail_title = RecLabel(rec_detail_screen_, "录音详情", kRecMuted);
+    lv_obj_t* detail_title = RecLabel(rec_detail_screen_, "录音详情", kRecText);
     lv_obj_set_pos(detail_title, 42, 9);
 
     rec_detail_name_ = RecLabel(rec_detail_screen_, "--", kRecText);
-    lv_obj_set_pos(rec_detail_name_, 16, 44);
+    lv_obj_set_pos(rec_detail_name_, 16, 42);
     lv_obj_set_width(rec_detail_name_, 208);
     lv_label_set_long_mode(rec_detail_name_, LV_LABEL_LONG_DOT);
 
     rec_detail_meta_ = RecLabel(rec_detail_screen_, "", kRecMuted);
-    lv_obj_set_pos(rec_detail_meta_, 16, 68);
+    lv_obj_set_pos(rec_detail_meta_, 16, 64);
 
-    lv_obj_t* track = lv_obj_create(rec_detail_screen_);
-    lv_obj_set_size(track, kRecDetailTrackW, 4);
-    lv_obj_set_pos(track, 20, 102);
-    lv_obj_set_style_radius(track, 2, 0);
-    lv_obj_set_style_bg_color(track, lv_color_hex(kRecLine), 0);
-    lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(track, 0, 0);
-    lv_obj_set_style_shadow_width(track, 0, 0);
-    lv_obj_set_style_outline_width(track, 0, 0);
-    lv_obj_set_style_pad_all(track, 0, 0);
-    lv_obj_remove_flag(track, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(track, LV_OBJ_FLAG_SCROLLABLE);
-    rec_progress_fill_ = lv_obj_create(track);
-    lv_obj_set_size(rec_progress_fill_, 0, 4);
-    lv_obj_set_pos(rec_progress_fill_, 0, 0);
-    lv_obj_set_style_radius(rec_progress_fill_, 2, 0);
-    lv_obj_set_style_bg_color(rec_progress_fill_, lv_color_hex(kRecAccent), 0);
-    lv_obj_set_style_bg_opa(rec_progress_fill_, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(rec_progress_fill_, 0, 0);
-    lv_obj_set_style_shadow_width(rec_progress_fill_, 0, 0);
-    lv_obj_set_style_outline_width(rec_progress_fill_, 0, 0);
-    lv_obj_set_style_pad_all(rec_progress_fill_, 0, 0);
-    lv_obj_remove_flag(rec_progress_fill_, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(rec_progress_fill_, LV_OBJ_FLAG_SCROLLABLE);
+    // Cream progress card (86..136, side to 139): track at 101..106 and the
+    // elapsed/total row at 113..130, both with breathing room inside the rim.
+    MakeRaisedBox(rec_detail_screen_, 14, 86, 212, 50, 15, kRecCard, kRecLine,
+                  kClockCardSide, 3);
+    lv_obj_t* track = MakeBox(rec_detail_screen_, 28, 101, kRecDetailTrackW, 5, 3,
+                              kClockCardRim);
+    rec_progress_fill_ = MakeBox(track, 0, 0, 0, 5, 3, kRecAccent);
 
     rec_pos_label_ = RecLabel(rec_detail_screen_, "00:00", kRecMuted);
-    lv_obj_set_pos(rec_pos_label_, 20, 110);
+    lv_obj_set_pos(rec_pos_label_, 28, 113);
     rec_dur_label_ = RecLabel(rec_detail_screen_, "00:00", kRecMuted);
     lv_obj_set_width(rec_dur_label_, 60);
     lv_obj_set_style_text_align(rec_dur_label_, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_pos(rec_dur_label_, 160, 110);
+    lv_obj_set_pos(rec_dur_label_, 152, 113);
 
-    lv_obj_t* play_btn = RecRound(rec_detail_screen_, 48, kRecText);
-    lv_obj_set_pos(play_btn, 96, 134);
+    // Play key 142..188 (side to 191): 3px below the card side, 3px above the
+    // bottom pills at 194.
+    lv_obj_t* play_btn = MakeRaisedDisc(rec_detail_screen_, 97, 142, 46, kRecAccent,
+                                        kRecAccent, kRecAccentDeep);
     rec_play_icon_ = lv_label_create(play_btn);
     lv_label_set_text(rec_play_icon_, MATERIAL_SYMBOLS_PLAY_ARROW);
     lv_obj_set_style_text_font(rec_play_icon_, &font_material_symbols_30_4, 0);
-    lv_obj_set_style_text_color(rec_play_icon_, lv_color_hex(kRecBg), 0);
+    lv_obj_set_style_text_color(rec_play_icon_, lv_color_hex(kRecCard), 0);
     lv_obj_center(rec_play_icon_);
     lv_obj_remove_flag(rec_play_icon_, LV_OBJ_FLAG_CLICKABLE);
     RegisterHotspot(play_btn, kActRecPlayPause, Page::kRecorderDetail, 0, 10, 10);
 
-    lv_obj_t* rename_btn = RecPill(rec_detail_screen_, 16, 192, 96, 32, kRecCard);
+    lv_obj_t* rename_btn = RecPill(rec_detail_screen_, 16, 194, 96, 32, kRecCard,
+                                   kRecLine, kClockCardSide, 2);
     lv_obj_t* rename_label = RecLabel(rename_btn, "语音命名", kRecText);
     lv_obj_center(rename_label);
     RegisterHotspot(rename_btn, kActRecRename, Page::kRecorderDetail, 0, 4, 6);
 
-    rec_delete_btn_ = RecPill(rec_detail_screen_, 128, 192, 96, 32, kRecDangerBg);
+    rec_delete_btn_ = RecPill(rec_detail_screen_, 128, 194, 96, 32, kRecDangerBg,
+                              kRecDangerRim, kRecDangerSide, 2);
     rec_delete_label_ = RecLabel(rec_delete_btn_, "删除", kRecDangerText);
     lv_obj_center(rec_delete_label_);
     RegisterHotspot(rec_delete_btn_, kActRecDelete, Page::kRecorderDetail, 0, 4, 6);
@@ -4826,11 +5136,25 @@ void HomeUI::BuildRecorder() {
     rec_name_eyes_ = new MiniEyesBar();
     rec_name_eyes_->Build(rec_name_screen_, kRecText, kRecBg, kRecLine);
 
-    lv_obj_t* name_title = RecLabel(rec_name_screen_, "语音命名", kRecMuted);
+    lv_obj_t* name_title = RecLabel(rec_name_screen_, "语音命名", kRecText);
     lv_obj_set_pos(name_title, 14, 9);
 
-    rec_name_disc_ = RecRound(rec_name_screen_, 64, kRecCard);
-    lv_obj_set_pos(rec_name_disc_, 88, 42);
+    // Listening halo (thin rim ring + soft peach disc) around the cream mic key.
+    lv_obj_t* halo = lv_obj_create(rec_name_screen_);
+    lv_obj_set_pos(halo, 81, 35);
+    lv_obj_set_size(halo, 78, 78);
+    lv_obj_set_style_radius(halo, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(halo, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(halo, 1, 0);
+    lv_obj_set_style_border_color(halo, lv_color_hex(kClockPillRim), 0);
+    lv_obj_set_style_shadow_width(halo, 0, 0);
+    lv_obj_set_style_outline_width(halo, 0, 0);
+    lv_obj_set_style_pad_all(halo, 0, 0);
+    lv_obj_remove_flag(halo, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(halo, LV_OBJ_FLAG_SCROLLABLE);
+    MakeBox(rec_name_screen_, 85, 39, 70, 70, LV_RADIUS_CIRCLE, kClockPillBg);
+    rec_name_disc_ = MakeRaisedDisc(rec_name_screen_, 88, 42, 64, kRecCard,
+                                    kRecLine, kClockCardSide, 3);
     lv_obj_t* name_mic = lv_label_create(rec_name_disc_);
     lv_label_set_text(name_mic, MATERIAL_SYMBOLS_MIC);
     lv_obj_set_style_text_font(name_mic, &font_material_symbols_30_4, 0);
@@ -4841,27 +5165,30 @@ void HomeUI::BuildRecorder() {
     rec_name_status_ = RecLabel(rec_name_screen_, "请说出录音名称", kRecText);
     lv_obj_set_width(rec_name_status_, 220);
     lv_obj_set_style_text_align(rec_name_status_, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_pos(rec_name_status_, 10, 112);
+    lv_obj_set_pos(rec_name_status_, 10, 116);
 
     rec_name_result_ = RecLabel(rec_name_screen_, "", kRecMuted);
     lv_obj_set_width(rec_name_result_, 216);
     lv_obj_set_style_text_align(rec_name_result_, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(rec_name_result_, LV_LABEL_LONG_WRAP);
-    lv_obj_set_pos(rec_name_result_, 12, 134);
+    lv_obj_set_pos(rec_name_result_, 12, 138);
 
-    rec_name_cancel_btn_ = RecPill(rec_name_screen_, 12, 192, 64, 34, kRecCard);
+    rec_name_cancel_btn_ = RecPill(rec_name_screen_, 12, 192, 64, 34, kRecCard,
+                                   kRecLine, kClockCardSide, 2);
     lv_obj_t* cancel_label = RecLabel(rec_name_cancel_btn_, "取消", kRecMuted);
     lv_obj_center(cancel_label);
     RegisterHotspot(rec_name_cancel_btn_, kActRecNameCancel, Page::kRecorderName, 0, 6, 6);
 
-    rec_name_mid_btn_ = RecPill(rec_name_screen_, 86, 192, 68, 34, kRecCard);
+    rec_name_mid_btn_ = RecPill(rec_name_screen_, 86, 192, 68, 34, kRecCard,
+                                kRecLine, kClockCardSide, 2);
     rec_name_mid_label_ = RecLabel(rec_name_mid_btn_, "重说", kRecText);
     lv_obj_center(rec_name_mid_label_);
     lv_obj_add_flag(rec_name_mid_btn_, LV_OBJ_FLAG_HIDDEN);
     RegisterHotspot(rec_name_mid_btn_, kActRecNameMid, Page::kRecorderName, 0, 6, 6);
 
-    rec_name_primary_btn_ = RecPill(rec_name_screen_, 160, 192, 68, 34, kRecAccent);
-    rec_name_primary_label_ = RecLabel(rec_name_primary_btn_, "说完了", kRecText);
+    rec_name_primary_btn_ = RecPill(rec_name_screen_, 160, 192, 68, 34, kRecAccent,
+                                    kRecAccent, kRecAccentDeep, 2);
+    rec_name_primary_label_ = RecLabel(rec_name_primary_btn_, "说完了", kRecCard);
     lv_obj_center(rec_name_primary_label_);
     RegisterHotspot(rec_name_primary_btn_, kActRecNamePrimary, Page::kRecorderName, 0, 6, 6);
     AddSwipeUpLayer(rec_name_screen_, kRecHint);
@@ -4964,7 +5291,7 @@ void HomeUI::ShowRecorderRecordingLocked() {
     for (int i = 0; i < kRecWaveBars; ++i) {
         if (rec_wave_bar_[i] != nullptr) {
             lv_obj_set_height(rec_wave_bar_[i], 4);
-            lv_obj_set_y(rec_wave_bar_[i], kRecWaveBaseY - 4);
+            lv_obj_set_y(rec_wave_bar_[i], kRecWaveCenterY - 2);
         }
     }
     if (rec_rec_screen_ != nullptr) {
@@ -5160,8 +5487,7 @@ void HomeUI::UpdateRecorderListRowsLocked() {
                 lv_label_set_text(rec_row_name_[k], it.name.c_str());
             }
             if (rec_row_meta_[k] != nullptr) {
-                std::string meta = RecDateText(it.created_ts) + " · " + RecClockText(it.duration_ms);
-                lv_label_set_text(rec_row_meta_[k], meta.c_str());
+                lv_label_set_text(rec_row_meta_[k], RecClockText(it.duration_ms).c_str());
             }
             lv_obj_set_style_bg_color(
                 row, lv_color_hex(idx == rec_row_pressed_ ? kRecCardHi : kRecCard), 0);
@@ -5290,7 +5616,7 @@ void HomeUI::UpdateRecorderRecordingUi() {
         }
         const int h = 4 + static_cast<int>(levels[i]) * (kRecWaveMaxH - 4) / 100;
         lv_obj_set_height(rec_wave_bar_[i], h);
-        lv_obj_set_y(rec_wave_bar_[i], kRecWaveBaseY - h);
+        lv_obj_set_y(rec_wave_bar_[i], kRecWaveCenterY - h / 2);
     }
 }
 

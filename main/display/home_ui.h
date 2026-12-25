@@ -267,6 +267,18 @@ private:
     bool AlbumDoneHit(int x, int y) const;
     void StopAlbumLongTimer();
     static void OnAlbumLongPress(lv_timer_t* timer);
+
+    // Desk stage channels (P4): a 1.5 s hold on the stage opens the channel
+    // picker (eyes / pixel theme); short tap pokes the stage. The chosen
+    // channel persists in NVS under the "desk" namespace.
+    static void OnStageLongPress(lv_timer_t* timer);
+    static void OnStageBarHide(lv_timer_t* timer);
+    void StopStageLongPress();
+    void StopStageBarHideTimer();
+    void HideStageBarLocked();
+    void SelectStageChannelLocked(int channel);
+    void TapStageLocked();
+    void SaveStageStateLocked();
     static void OnAlbumUploadPoll(lv_timer_t* timer);
     int album_count_ = 0;
     int album_index_ = -1;
@@ -489,7 +501,6 @@ private:
         lv_obj_t* face = nullptr;   // rim box, flattens 48 -> 50 when pressed
         lv_obj_t* icon = nullptr;
         lv_obj_t* label = nullptr;
-        lv_obj_t* bar = nullptr;    // active underline
         int action = 0;
         int base_x = 0;
         int base_y = 0;
@@ -501,6 +512,11 @@ private:
     lv_obj_t* desk_ai_pill_label_ = nullptr;
     int dock_pressed_key_ = -1;        // -1 when no key is held down
     bool stage_pressed_ = false;       // finger went down on the stage box
+    lv_timer_t* stage_long_timer_ = nullptr;  // 1.5 s hold on the stage -> channel bar
+    bool stage_long_fired_ = false;           // hold completed: swallow the release
+    bool stage_bar_dismiss_ = false;          // press began while the channel bar was open
+    int stage_bar_pressed_ = -1;              // channel pill under the finger, -1 none
+    lv_timer_t* stage_bar_hide_timer_ = nullptr;  // auto-dismiss for the channel bar
     lv_timer_t* desk_open_timer_ = nullptr;  // delays page switch for the bounce
     int desk_pending_action_ = 0;
     int desk_pending_data_ = 0;

@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "eye_face.h"
+#include "pixel_theme.h"
 
 // The "stage" at the top of the desk main screen (x 12..228, y 30..152).
 // It embeds the same EyeFace widget used by the voice-assistant page (idle
@@ -71,6 +72,27 @@ public:
     // "listening" / "speaking" / "happy" / "angry" ... as EyeFace names).
     void AiEmotion(const char* emotion);
 
+    // ---- stage channels (P4): the eyes, or the built-in pixel theme ----
+    enum Channel : uint8_t {
+        kChannelEyes = 0,   // the two eyes (default)
+        kChannelTheme = 1,  // built-in pixel theme (window-side cheese cat)
+    };
+    static constexpr int kChannelCount = 2;
+
+    // Switches the stage picture. The bubble, events and AI mode are
+    // unaffected; during a voice conversation the eyes always stay visible
+    // and the chosen channel returns when the conversation ends.
+    void SetChannel(uint8_t channel);
+    uint8_t channel() const { return channel_; }
+
+    // Channel picker opened by a long press on the stage: a small overlay in
+    // the lower part of the stage with one pill per channel. ChannelBarHit
+    // returns the channel under a screen-space point while the bar is visible,
+    // or -1.
+    void ShowChannelBar(bool on);
+    bool channel_bar_visible() const;
+    int ChannelBarHit(int x, int y) const;
+
     lv_obj_t* root() const { return stage_; }
 
 private:
@@ -94,6 +116,13 @@ private:
     void StopAiScroll();
     static void OnAiScroll(void* var, int32_t value);
 
+    // Stage channel helpers.
+    void ApplyChannelVisuals();
+    void UpdateChannelBar();
+    void EnsureTheme();
+    void UpdateThemeMood();
+    static void OnThemeTick(lv_timer_t* timer);
+
     lv_obj_t* stage_ = nullptr;
     EyeFace eyes_;
     lv_obj_t* bubble_box_ = nullptr;
@@ -116,6 +145,18 @@ private:
     int idle_idx_ = 0;
     uint32_t idle_last_ms_ = 0;
     bool ai_mode_ = false;
+
+    // Channel state: eyes vs pixel theme.
+    uint8_t channel_ = kChannelEyes;
+
+    // Pixel theme channel (lazily allocated; owns its PSRAM buffers + canvas).
+    PixelTheme theme_;
+    lv_timer_t* theme_timer_ = nullptr;
+
+    // Channel picker overlay (child of the stage, hidden until long press).
+    lv_obj_t* channel_bar_ = nullptr;
+    lv_obj_t* channel_pill_[kChannelCount] = {};
+    lv_obj_t* channel_label_[kChannelCount] = {};
 };
 
 #endif  // STAGE_MANAGER_H

@@ -664,6 +664,15 @@ void EyeFace::Render()
     const float dt = static_cast<float>(std::min<uint32_t>(gap, 100));
     last_tick_ = now;
 
+    // Hidden behind another stage channel (the pixel theme): skip all work
+    // while invisible and resume cleanly when shown again.
+    if (lv_obj_has_flag(obj_, LV_OBJ_FLAG_HIDDEN)) {
+        blinking_ = false;
+        next_blink_ = now + 900;
+        next_act_ = now + 1500;
+        return;
+    }
+
     // The launcher, clock and pomodoro pages hide this screen; keep animating
     // for them would burn CPU and touch the SPI panel for nothing.
     if (lv_obj_get_screen(obj_) != lv_screen_active()) {
